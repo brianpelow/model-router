@@ -7,12 +7,16 @@
 #         required   a section 6.5 alarm, computed from metrics or records
 #         detection  a section 7.2 detection, computed from records or audit logs
 # wired: where the alarm fires now. "local" is the gateway in this repository. "batch 5"
-# is the AWS reference, where CloudWatch alarms and the detections are built.
+# is the AWS reference, where CloudWatch alarms, the control-plane table and the
+# detections are built. The local gateway has no control-plane table, so the code that
+# raises control_plane_refresh_failed does not run there.
 alarms:
   - {name: config_rejected, source: code, section: "6.3", wired: local, runbook: invalid-config.md}
-  - {name: control_plane_refresh_failed, source: code, section: "6.3", wired: local, runbook: control-plane-unreachable.md}
+  - {name: control_plane_refresh_failed, source: code, section: "6.3", wired: batch 5, runbook: control-plane-unreachable.md}
   - {name: unknown_provider_model, source: code, section: "6.3", wired: local, runbook: unknown-provider-model.md}
   - {name: reconciler_failed, source: code, section: "4.2", wired: local, runbook: crash-after-dispatch.md}
+  - {name: evidence_tail_repaired, source: code, section: "3.4", wired: local, runbook: evidence-buffer-unavailable.md}
+  - {name: telemetry_lost, source: code, section: "6.5", wired: local, runbook: telemetry-lost.md}
   - {name: burn_rate, source: required, section: "6.2", wired: batch 5, runbook: slo-burn.md}
   - {name: fallback_rate, source: required, section: "6.5", wired: batch 5, runbook: provider-degraded.md}
   - {name: breaker_opens, source: required, section: "6.5", wired: batch 5, runbook: provider-degraded.md}

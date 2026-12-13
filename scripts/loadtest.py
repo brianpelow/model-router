@@ -10,6 +10,11 @@ no request fails, and the achieved rate is within 5 percent of the target.
 
 Open loop means each request is sent at its scheduled time whether or not earlier ones
 have answered, so a slow router cannot hide its slowness by slowing the client down.
+
+The fake provider takes `--provider-latency` seconds per call (1.0 by default), so as
+many requests are in flight as a real deployment would see: rate times provider latency.
+A provider that answers instantly keeps one or two requests in flight and hides any
+queueing for worker threads, which is router-added latency (ADR 0019).
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ ADDED = "model_router.added_latency_ms"
 DECISION = "model_router.decision_id"
 OBJECTIVE_MS = 25.0
 DEFAULT_RATE = 200.0
+DEFAULT_PROVIDER_LATENCY_S = 1.0
 
 
 def percentile(values: list[float], q: float) -> float:
@@ -83,6 +89,8 @@ class Verdict:
     added_p99_ms: float
     added_max_ms: float
     client_p99_ms: float
+    provider_latency_s: float
+    peak_in_flight: int
     objective_ms: float
     passed: bool
     reasons: list[str]
@@ -95,6 +103,8 @@ def judge(
     client_ms: list[float],
     added_ms: list[float],
     objective_ms: float = OBJECTIVE_MS,
+    provider_latency_s: float = DEFAULT_PROVIDER_LATENCY_S,
+    peak_in_flight: int = 0,
 ) -> Verdict:
     sent = len(statuses)
     failed = sum(1 for s in statuses if s != 200)
@@ -119,6 +129,8 @@ def judge(
         round(p99, 3),
         round(max(added_ms), 3) if added_ms else float("inf"),
         round(percentile(client_ms, 99), 3) if client_ms else float("inf"),
+        provider_latency_s,
+        peak_in_flight,
         objective_ms,
         not reasons,
         reasons,
@@ -148,12 +160,15 @@ async def _drive(url: str, key: str, rate: float, offsets: list[float]):
     client_ms: list[float] = []
     decisions: set[str] = set()
     errors: list[str] = []
+    in_flight = [0, 0]  # current, peak
     # Idle connections expire on the client before the server closes them (5 s), so a
     # reused connection never races a server-side close.
     limits = httpx.Limits(max_connections=1000, max_keepalive_connections=200, keepalive_expiry=2.0)
     async with httpx.AsyncClient(base_url=url, limits=limits, timeout=30) as client:
 
         async def one() -> None:
+            in_flight[0] += 1
+            in_flight[1] = max(in_flight[1], in_flight[0])
             t0 = time.perf_counter()
             try:
                 r = await client.post("/v1/chat/completions", json=body, headers=headers)
@@ -164,6 +179,7 @@ async def _drive(url: str, key: str, rate: float, offsets: list[float]):
                 statuses.append(0)
                 errors.append(type(exc).__name__)
             client_ms.append((time.perf_counter() - t0) * 1000)
+            in_flight[0] -= 1
 
         start = time.perf_counter()
         tasks = []
@@ -177,7 +193,7 @@ async def _drive(url: str, key: str, rate: float, offsets: list[float]):
         await asyncio.gather(*tasks)
     if errors and os.environ.get("LOADTEST_DEBUG"):
         print("client errors", sorted(set(errors)), file=sys.stderr)
-    return statuses, client_ms, decisions, elapsed
+    return statuses, client_ms, decisions, elapsed, in_flight[1]
 
 
 def _wait_healthy(url: str) -> None:
@@ -193,13 +209,33 @@ def _wait_healthy(url: str) -> None:
     raise RuntimeError("the gateway did not become healthy")
 
 
-def run(rate: float, duration_s: float, warmup: int, objective_ms: float) -> Verdict:
+def provider_script(path: Path, catalog: Path, latency_s: float) -> None:
+    """A fake-provider script where every model takes `latency_s` per call."""
+    import yaml
+
+    models = [m["id"] for m in yaml.safe_load(catalog.read_text(encoding="utf-8"))["models"]]
+    path.write_text(
+        yaml.safe_dump({m: [{"delay_s": latency_s, "output_tokens": 32}] for m in models}),
+        encoding="utf-8",
+    )
+
+
+def run(
+    rate: float,
+    duration_s: float,
+    warmup: int,
+    objective_ms: float,
+    provider_latency_s: float = DEFAULT_PROVIDER_LATENCY_S,
+) -> Verdict:
     work = Path(tempfile.mkdtemp(prefix="loadtest-"))
+    script = work / "provider.yaml"
+    provider_script(script, ROOT / "examples/local/catalog.yaml", provider_latency_s)
     env = {
         **os.environ,
         "MR_KEYS": str(work / "keys.yaml"),
         "MR_EVIDENCE": str(work / "evidence.jsonl"),
         "MR_TELEMETRY": f"file:{work / 'telemetry'}",
+        "MR_FAKE_SCRIPT": str(script),
     }
     router = [sys.executable, "-m", "model_router.cli"]
     key = subprocess.run(
@@ -217,7 +253,7 @@ def run(rate: float, duration_s: float, warmup: int, objective_ms: float) -> Ver
         # Warm-up requests are sent first and left out of the measurement.
         if warmup:
             asyncio.run(_drive(url, key, rate, schedule(rate, warmup / rate)))
-        statuses, client_ms, decisions, elapsed = asyncio.run(
+        statuses, client_ms, decisions, elapsed, peak = asyncio.run(
             _drive(url, key, rate, schedule(rate, duration_s))
         )
     finally:
@@ -229,7 +265,7 @@ def run(rate: float, duration_s: float, warmup: int, objective_ms: float) -> Ver
         from collections import Counter
 
         print("statuses", Counter(statuses), "work", work, file=sys.stderr)
-    return judge(rate, elapsed, statuses, client_ms, added, objective_ms)
+    return judge(rate, elapsed, statuses, client_ms, added, objective_ms, provider_latency_s, peak)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -238,9 +274,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--duration", type=float, default=30.0, help="seconds of measured load")
     p.add_argument("--warmup", type=int, default=200, help="requests sent before measuring")
     p.add_argument("--objective-ms", type=float, default=OBJECTIVE_MS)
+    p.add_argument(
+        "--provider-latency",
+        type=float,
+        default=DEFAULT_PROVIDER_LATENCY_S,
+        help="seconds the fake provider takes per call",
+    )
     p.add_argument("--out", help="write the verdict as JSON")
     args = p.parse_args(argv)
-    verdict = run(args.rate, args.duration, args.warmup, args.objective_ms)
+    verdict = run(args.rate, args.duration, args.warmup, args.objective_ms, args.provider_latency)
     text = json.dumps(asdict(verdict), indent=2)
     print(text)
     if args.out:
@@ -251,7 +293,8 @@ def main(argv: list[str] | None = None) -> int:
             fh.write(
                 f"Load test: {verdict.sent} requests at {verdict.achieved_rate} rps, "
                 f"router-added p50 {verdict.added_p50_ms} ms, p99 {verdict.added_p99_ms} ms "
-                f"(objective under {verdict.objective_ms} ms), "
+                f"(objective under {verdict.objective_ms} ms), with a "
+                f"{verdict.provider_latency_s} s provider and {verdict.peak_in_flight} in flight, "
                 f"{'passed' if verdict.passed else 'failed'}\n"
             )
     return 0 if verdict.passed else 1

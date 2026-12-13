@@ -1,6 +1,6 @@
 # Operations
 
-The adopter's platform team owns the router, its SLOs and these runbooks (framework 6.5). There is one runbook per failure mode in section 6.3, plus one each for the error budget, chain gaps and the section 7.2 detections. Every alarm links here through [alarms.yaml](alarms.yaml), which tests keep complete.
+The adopter's platform team owns the router, its SLOs and these runbooks (framework 6.5). There is one runbook per failure mode in section 6.3, plus one each for the error budget, chain gaps, lost telemetry and the section 7.2 detections. Every alarm links here through [alarms.yaml](alarms.yaml), which tests keep complete.
 
 The router's first move in every failure is already decided by the framework: refuse, or fall back inside the eligible set, and record it. A runbook never asks an operator to relax a constraint to restore service. Any change that would widen what the router does goes through a reviewed policy change with a simulate report (section 8.2).
 
@@ -23,14 +23,16 @@ The router's first move in every failure is already decided by the framework: re
 
 ## Alarms
 
-`wired` says where each alarm fires today. The local gateway raises the `code` alarms through its alarm hook, which prints them. CloudWatch alarms and the detections are built with the AWS reference in batch 5.
+`wired` says where each alarm fires today. The local gateway raises the `code` alarms through its alarm hook, which prints them. CloudWatch alarms, the control-plane table and the detections are built with the AWS reference in batch 5.
 
 | Alarm | Source | Section | Wired | Runbook |
 |---|---|---|---|---|
 | `config_rejected` | code | 6.3 | local | [Invalid config pushed](invalid-config.md) |
-| `control_plane_refresh_failed` | code | 6.3 | local | [Control-plane table unreachable](control-plane-unreachable.md) |
+| `control_plane_refresh_failed` | code | 6.3 | batch 5 | [Control-plane table unreachable](control-plane-unreachable.md) |
 | `unknown_provider_model` | code | 6.3 | local | [Provider reports a model outside the catalog](unknown-provider-model.md) |
 | `reconciler_failed` | code | 4.2 | local | [Task crashes after dispatch](crash-after-dispatch.md) |
+| `evidence_tail_repaired` | code | 3.4 | local | [EFS unavailable](evidence-buffer-unavailable.md) |
+| `telemetry_lost` | code | 6.5 | local | [Telemetry lost](telemetry-lost.md) |
 | `burn_rate` | required | 6.2 | batch 5 | [Router availability error budget burning](slo-burn.md) |
 | `fallback_rate` | required | 6.5 | batch 5 | [One provider times out or throttles](provider-degraded.md) |
 | `breaker_opens` | required | 6.5 | batch 5 | [One provider times out or throttles](provider-degraded.md) |
@@ -49,4 +51,4 @@ The router's first move in every failure is already decided by the framework: re
 
 ## Telemetry
 
-Set `MR_TELEMETRY=otlp:<collector url>` or `OTEL_EXPORTER_OTLP_ENDPOINT` to send traces and metrics over OTLP/HTTP, or `MR_TELEMETRY=file:<dir>` to write them as JSON lines. Each request is a `model_router.route` span with one `chat {model}` span per provider attempt, in the OpenTelemetry GenAI conventions. Router-added latency, the section 6.1 objective, is the `model_router.added_latency` histogram and the `model_router.added_latency_ms` span attribute. Telemetry is dropped, never waited for, when its queue is full.
+Set `MR_TELEMETRY=otlp:<collector url>` or `OTEL_EXPORTER_OTLP_ENDPOINT` to send traces and metrics over OTLP/HTTP, or `MR_TELEMETRY=file:<dir>` to write them as JSON lines. Each request is a `model_router.route` span with one `chat {model}` span per provider attempt, in the OpenTelemetry GenAI conventions. Router-added latency, the section 6.1 objective, is the `model_router.added_latency` histogram and the `model_router.added_latency_ms` span attribute. Telemetry is dropped, never waited for, when its queue is full, and `telemetry_lost` says so.

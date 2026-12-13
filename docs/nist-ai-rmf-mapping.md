@@ -13,7 +13,7 @@ Categories are cited at the category level (for example GOVERN 6), which is stab
 | Only approved models are used | GOVERN 1, GOVERN 6 | MAP 4 | | MANAGE 3 | Catalog hash on every decision, catalog governance fields enforced by lint, generated IAM (batch 5), reconciliation report (batch 5) |
 | Restricted data reaches only approved models | GOVERN 1 | MAP 4 | MEASURE 2 | MANAGE 1 | Elimination codes per decision, `E_DATA_CLASS` and `E_RESIDENCY` counts per tenant, and the exceptions report for observe-mode tenants (batch 5) |
 | Spend stays within approved limits | GOVERN 1 | MAP 3 | MEASURE 3 | MANAGE 2 | Reservation and settlement on every decision and outcome, the FOCUS 1.5 cost export |
-| Routing changes are reviewed | GOVERN 2, GOVERN 4 | | | MANAGE 4 | `config_provenance` on every decision (commit, pull request, approvers), change classes from `router lint --diff` |
+| Routing changes are reviewed | GOVERN 2, GOVERN 4 | | | MANAGE 4 | `config_provenance` on every decision (commit, pull request, approvers), change classes from `router diff` |
 | Decisions are explainable after the fact | GOVERN 1 | | MEASURE 2, MEASURE 3 | MANAGE 4 | `router replay`, `router explain`, decision records with the state snapshot |
 | Every model call is recorded | GOVERN 1 | | MEASURE 3 | MANAGE 4 | Two-phase records, hash chain with sequence numbers, chain-head manifests, `router verify` |
 | Exceptions are visible | GOVERN 1, GOVERN 2 | | MEASURE 3 | MANAGE 1 | Relaxations declared in policy (observe mode, fail-open, content capture, egress firewall off), the daily exceptions report (batch 5) |

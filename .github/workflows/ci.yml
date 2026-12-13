@@ -67,8 +67,8 @@ jobs:
           enable-cache: true
       - name: Install
         run: uv sync --locked
-      - name: p99 router-added latency under 25 ms at 200 rps
-        run: uv run python scripts/loadtest.py --rate 200 --duration 60 --out loadtest.json
+      - name: p99 router-added latency under 25 ms at 200 rps, 1 s provider
+        run: uv run python scripts/loadtest.py --rate 200 --provider-latency 1.0 --duration 60 --out loadtest.json
       - name: Traces conform to the OpenTelemetry GenAI conventions
         run: |
           uv run python scripts/sample_trace.py > trace.json

@@ -251,7 +251,8 @@ def test_no_change_classifies_as_none():
 def test_any_combination_of_widening_triggers_is_widening(names):
     """Property: no mix of other changes can hide a widening one."""
     p, c = copy.deepcopy(POLICY), copy.deepcopy(CATALOG)
-    for name in names:
+    # Removals run last, so an edit never targets something an earlier trigger removed.
+    for name in sorted(names, key=lambda n: "removed" in n):
         WIDENING_TRIGGERS[name](p, c)
     assert classify(p, c) == WIDENING
 

@@ -2,7 +2,7 @@
 
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
-Status: Accepted. Version 1.2, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folds in ADR 0011, fourteen decisions made while building and reviewing the engine. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
+Status: Accepted. Version 1.3, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folded in ADR 0011, fourteen decisions made while building and reviewing the engine. Version 1.3 folds in ADR 0012, eight decisions made while building evidence, replay and budgets. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
 
 ## Summary
 
@@ -101,7 +101,7 @@ Data classes are declared once, in `defaults.data_classes`, ordered from least t
 
 Rules are evaluated in order, first match wins. A rule matches on task type, data class, tenant, a token-estimate range and declared custom attributes. It names ordered candidates, a strategy (`ordered`, `cheapest_eligible`, `lowest_latency_eligible`, `highest_quality_within_cost`), optional constraints (cost ceiling, quality floor, required capabilities; a latency ceiling is reserved until an ADR assigns it a reason code), session affinity and fallback settings. A policy must end with a catch-all rule, so no request falls through to undefined behavior.
 
-Budgets carry a period, a limit, a warning threshold and an exhaustion action. The action is `reject` or `downgrade` to a named rule with an `overage_limit`, after which the tenant is rejected, so spend after exhaustion is always capped.
+Budgets carry a period, a limit, a warning threshold and an exhaustion action. The action is `reject` or `downgrade` to a named rule with an `overage_limit`, after which the tenant is rejected, so spend after exhaustion is always capped. The binding budget is the one with the least remaining. When it is exhausted and set to downgrade, the request is decided again under the downgrade rule against the remaining overage, and the record marks it `downgraded`. A downgrade never relaxes any other constraint.
 
 Custom attributes are declared with their allowed values and a source. `caller` attributes come from any authenticated caller. `attested` attributes are accepted only from callers holding an attester credential, for example a classifier service. Neither kind can set data class or residency, which come only from the request's classification header capped by entitlements.
 
@@ -122,9 +122,9 @@ The body's `model` field is a hint with defined behavior. If it names an eligibl
 
 ### 3.4 The decision record is written twice
 
-Every request produces a decision record before dispatch and an outcome record after it, linked by `decision_id`. Rejected requests produce a decision record only. Prompt and completion text are excluded by default [D9].
+Every request produces a decision record before dispatch and an outcome record after it, linked by `decision_id`. Rejected requests produce a decision record only. If the outcome write fails after dispatch, the response is still returned and `router verify` reports the decision as having no outcome. Prompt and completion text are excluded by default [D9].
 
-The decision record holds the tenant, the normalized attributes with their provenance, the attester for each attested value, `policy_sha256`, `catalog_sha256`, `config_provenance` (commit, pull request and approvers), the state snapshot, the matched rule, every elimination with its code, the ranked list, the budget reservation and the W3C `trace_id` and `span_id`. The router accepts a caller's `traceparent` header and propagates it through the provider adapters. The outcome record holds each attempt with its outcome, latency, usage and cost, the model that served the request, the model the provider reports as having served it, the settled cost and the released reservation.
+The decision record holds the tenant, the normalized attributes with their provenance, the attester for each attested value, `policy_sha256`, `catalog_sha256`, `config_provenance` (commit, pull request and approvers), the request block (routing headers as received, estimated input tokens, `max_tokens`, model hint and attester), the state snapshot with everything the engine read from shared state, the matched rule, every elimination with its code, the ranked list, the budget reservation and the W3C `trace_id` and `span_id`. The router accepts a caller's `traceparent` header and propagates it through the provider adapters. The outcome record holds each attempt with its outcome, latency, usage and cost, the model that served the request, the model the provider reports as having served it, the settled cost and the released reservation.
 
 The durable commit point for P5 is a synced append to the task's buffer on EFS. A background flusher copies records in batches to the S3 evidence bucket, where Object Lock holds them. Each record carries `writer_id`, `chain_epoch`, a sequence number, the previous record's hash and its own hash. A missing sequence number shows as a gap. Writers publish chain-head manifests to the Object Lock bucket every minute, so a truncated tail or a rewritten chain is detectable against an immutable anchor.
 
@@ -445,7 +445,7 @@ For the illustrative request above, a 25 percent change in each driver moves cos
 
 ### 9.4 Simulation, with its limits stated
 
-`router simulate` reports counterfactual cost for a candidate policy. Because tokenizers and output lengths differ by model family, it applies a declared per-family conversion factor and reports a low and high range. It says in its output that quality impact is outside what the router can measure. The repository makes no savings claim. Adopters evaluate a change on their own traffic.
+`router simulate` reports counterfactual cost for a candidate policy. Requests whose decision does not change keep their recorded cost. Because tokenizers and output lengths differ by model family, a move across families applies a declared conversion factor, 0.8 to 1.25 by default, and reports a low and high range. `--block-provider` shows which requests could no longer be served if one provider were removed. It says in its output that quality impact is outside what the router can measure. The repository makes no savings claim. Adopters evaluate a change on their own traffic.
 
 ## 10. Engineers adopt it by changing a base URL and adding headers when they need more
 
@@ -599,6 +599,7 @@ Each decision below was confirmed when this version was accepted. Defaults are v
 | `context_window`, `max_output_tokens` | int | Limits, worst case across members where applicable |
 | `capabilities` | list | `streaming`, `tools`, `json_mode`, `vision`, `reasoning` |
 | `data_classes_allowed` | list | Classes this model may receive |
+| `family` | string, optional | Tokenizer family, used by simulation to decide when token counts carry over |
 | `quality_tier` | int 1 to 5 or `unevaluated` | Adopter-declared |
 | `quality_evidence`, `evaluated_on` | string, date | Evaluation reference and date |
 | `latency_tier` | int 1 to 5 | Adopter-declared from measured p95 |

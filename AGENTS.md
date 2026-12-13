@@ -54,5 +54,6 @@ python3 .github/scripts/check_repo.py   # repository guard
 |---|---|---|
 | 1 | `uv run pytest` | Schemas validate every example, negative cases fire, fixtures are well formed and cover every reason code, strategy, pin and hint state, and every refusal status the engine decides |
 | 2 | `uv run pytest` | The engine reproduces every golden fixture, property tests hold P1, P2, P3 and P8, the import contract passes, every lint rule and widening trigger has a test that proves it fires, and every requirement verified in batches 1 and 2 has a test that names it |
+| 3 | `uv run pytest` | 1,000 generated decisions replay exactly, every tamper attack is detected, no dispatch happens without a durable decision record, concurrent reservations cannot overspend, and every requirement verified in batches 1 to 3 has a test that names it |
 
 Later batches add their rows here as they start.

@@ -7,10 +7,11 @@ refuses to proceed if their hashes differ from the ones the record names.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from .engine import decide
-from .evidence import doc_hash
+from .evidence import doc_hash, record_hash
 from .model import (
     Catalog,
     Downgrade,
@@ -22,6 +23,9 @@ from .model import (
 )
 
 COMPARED = (
+    "tenant",
+    "mode",
+    "attributes",
     "rule_id",
     "eliminated",
     "ranked",
@@ -56,7 +60,7 @@ def inputs_from_record(record: dict) -> tuple[Request, Snapshot]:
     )
     snapshot = Snapshot(
         clock=parse_instant(s["clock"]),
-        budget_remaining=s["budget_remaining"],
+        budget_remaining=(math.inf if s["budget_remaining"] is None else s["budget_remaining"]),
         breakers_open=frozenset(s["breakers_open"]),
         session_pin=SessionPin(pin["model"], parse_instant(pin["last_used"])) if pin else None,
         blocked_models=frozenset(s.get("blocked_models", ())),
@@ -68,6 +72,13 @@ def inputs_from_record(record: dict) -> tuple[Request, Snapshot]:
 
 def _view(decision) -> dict:
     return {
+        "tenant": decision.tenant,
+        "mode": decision.mode,
+        "attributes": {
+            name: {"value": value, "provenance": prov}
+            | ({"attester": decision.attesters[name]} if name in decision.attesters else {})
+            for name, (value, prov) in decision.attributes.items()
+        },
         "rule_id": decision.rule_id,
         "eliminated": [{"model": e.model, "code": e.code} for e in decision.eliminated],
         "ranked": list(decision.ranked),
@@ -96,12 +107,27 @@ def replay(record: dict, policy_doc: dict, catalog_doc: dict) -> ReplayResult:
         request, Policy.from_dict(policy_doc), Catalog.from_dict(catalog_doc), snapshot
     )
     now = _view(decision)
-    diffs = tuple(
+    diffs: list[str] = []
+    if record.get("record_sha256") != record_hash(record):
+        diffs.append("record_sha256: the record does not match its own hash")
+    conflict = bool(record.get("reservation_conflict"))
+    if conflict:
+        # The engine dispatched; the hold then lost a race (ADR 0013, item 4). The record
+        # must show the engine's decision with the 402 the pipeline returned instead.
+        if decision.refusal is not None:
+            diffs.append("reservation_conflict: recorded, but the replayed decision refuses")
+        now["refusal"] = {"status": 402, "code": "E_BUDGET"}
+    diffs += [
         f"{key}: recorded {record.get(key)!r}, replayed {now[key]!r}"
         for key in COMPARED
-        if record.get(key, False if key in ("downgraded",) else None) != now[key]
-    )
-    hold = record.get("reservation", {}).get("hold") if record.get("reservation") else None
-    if hold is not None and decision.hold is not None and abs(hold - decision.hold) > 1e-9:
-        diffs += (f"hold: recorded {hold}, replayed {decision.hold}",)
-    return ReplayResult(record["decision_id"], not diffs, diffs)
+        if record.get(key, False if key == "downgraded" else None) != now[key]
+    ]
+    reservation = record.get("reservation")
+    expects_hold = decision.refusal is None and not conflict
+    if expects_hold and reservation is None:
+        diffs.append("reservation: missing, but the replayed decision dispatches")
+    elif not expects_hold and reservation is not None:
+        diffs.append("reservation: present, but the replayed decision does not dispatch")
+    elif reservation is not None and abs(reservation["hold"] - decision.hold) > 1e-9:
+        diffs.append(f"hold: recorded {reservation['hold']}, replayed {decision.hold}")
+    return ReplayResult(record["decision_id"], not diffs, tuple(diffs))

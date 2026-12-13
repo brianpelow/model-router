@@ -44,7 +44,8 @@
             "enum": [
               "supplied",
               "defaulted",
-              "capped"
+              "capped",
+              "attested"
             ]
           },
           "attester": {
@@ -151,6 +152,10 @@
     "downgraded": {
       "type": "boolean"
     },
+    "reservation_conflict": {
+      "type": "boolean",
+      "description": "The engine would have dispatched, but the hold lost a race to a concurrent request between snapshot and reservation. Refused with 402."
+    },
     "state_snapshot": {
       "type": "object",
       "properties": {
@@ -159,8 +164,16 @@
           "format": "date-time"
         },
         "budget_remaining": {
-          "type": "number",
-          "minimum": 0
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null when the tenant has no budget, so spend is unlimited"
         },
         "breakers_open": {
           "type": "array",

@@ -25,22 +25,31 @@ class Hold:
     reservation_id: str
     tenant: str
     amount: float
-    periods: tuple[tuple[str, str], ...]
+    periods: tuple[tuple[int, str], ...]
     overage: bool
     expires_at: datetime
     first_model: str
     decision_id: str
+    # The budget whose overage this hold draws on. Every other budget is charged as usual,
+    # so spending overage never gets around a second budget (ADR 0013, item 1).
+    overage_budget: tuple[int, str] | None = None
+    currency: str = ""
 
 
 class InMemoryStateStore:
-    """Thread-safe state with atomic reservation. A hold either fits every budget or fails."""
+    """Thread-safe state with atomic reservation. A hold either fits every budget or fails.
+
+    Budgets are keyed by their position in the tenant's list and their period key, so two
+    budgets with the same period never share a ledger.
+    """
 
     def __init__(self, policy: Policy):
         self._policy = policy
         self._lock = threading.Lock()
-        self._spent: dict[tuple[str, str, str], float] = {}
-        self._overage_spent: dict[tuple[str, str, str], float] = {}
+        self._spent: dict[tuple[str, int, str], float] = {}
+        self._overage_spent: dict[tuple[str, int, str], float] = {}
         self._holds: dict[str, Hold] = {}
+        self._settled: dict[str, tuple[Hold, float]] = {}
         self._pins: dict[tuple[str, str], SessionPin] = {}
         self.breakers_open: set[str] = set()
         self.blocked_models: set[str] = set()
@@ -48,34 +57,52 @@ class InMemoryStateStore:
 
     # ------------------------------------------------------------ budgets
 
-    def _held(self, tenant: str, period: str, key: str, overage: bool) -> float:
-        return sum(
-            h.amount
-            for h in self._holds.values()
-            if h.tenant == tenant and h.overage == overage and (period, key) in h.periods
-        )
+    def _held(self, tenant: str, budget: tuple[int, str]) -> tuple[float, float]:
+        """(held against the budget, held against its overage)."""
+        normal = over = 0.0
+        for h in self._holds.values():
+            if h.tenant != tenant or budget not in h.periods:
+                continue
+            if h.overage_budget == budget:
+                over += h.amount
+            else:
+                normal += h.amount
+        return normal, over
+
+    def _budget_state(self, tenant: Tenant, now: datetime):
+        """Per budget: (key, remaining, overage remaining or None, downgrade rule)."""
+        out = []
+        for i, b in enumerate(tenant.budgets):
+            key = (i, period_key(b.period, now))
+            held, held_over = self._held(tenant.id, key)
+            left = b.limit - self._spent.get((tenant.id, *key), 0.0) - held
+            over = None
+            if b.on_exhaust == "downgrade" and b.downgrade_rule and b.overage_limit is not None:
+                over = b.overage_limit - self._overage_spent.get((tenant.id, *key), 0.0)
+                over -= held_over
+            out.append((key, left, over, b.downgrade_rule))
+        return out
 
     def _remaining(self, tenant: Tenant, now: datetime):
-        """(budget_remaining, downgrade) with the binding budget's downgrade if it has one."""
-        best = (math.inf, None)
-        for b in tenant.budgets:
-            key = period_key(b.period, now)
-            left = b.limit - self._spent.get((tenant.id, b.period, key), 0.0)
-            left -= self._held(tenant.id, b.period, key, overage=False)
-            downgrade = None
-            if b.on_exhaust == "downgrade" and b.downgrade_rule and b.overage_limit is not None:
-                over = b.overage_limit - self._overage_spent.get((tenant.id, b.period, key), 0.0)
-                over -= self._held(tenant.id, b.period, key, overage=True)
-                downgrade = Downgrade(b.downgrade_rule, max(over, 0.0))
-            if left < best[0]:
-                best = (left, downgrade)
-        remaining, downgrade = best
-        return max(remaining, 0.0), downgrade
+        """(budget_remaining, downgrade, overage budget key).
+
+        The binding budget is the one with the least remaining. If it downgrades, the
+        overage available is its own overage, capped by what every other budget has left.
+        """
+        state = self._budget_state(tenant, now)
+        if not state:
+            return math.inf, None, None
+        key, left, over, rule = min(state, key=lambda s: (s[1], s[0][0]))
+        if over is None:
+            return max(left, 0.0), None, None
+        others = [s[1] for s in state if s[0] != key]
+        available = min([over, *others])
+        return max(left, 0.0), Downgrade(rule, max(available, 0.0)), key
 
     def snapshot(self, tenant_id: str, session: str | None, now: datetime) -> Snapshot:
         with self._lock:
             tenant = self._policy.tenants.get(tenant_id)
-            remaining, downgrade = self._remaining(tenant, now) if tenant else (0.0, None)
+            remaining, downgrade, _ = self._remaining(tenant, now) if tenant else (0.0, None, None)
             pin = self._pins.get((tenant_id, session)) if session else None
             return Snapshot(
                 clock=now,
@@ -97,15 +124,18 @@ class InMemoryStateStore:
         overage: bool,
         first_model: str,
         decision_id: str,
+        currency: str,
     ) -> bool:
         """Atomically place a hold if it fits. The in-memory analogue of a conditional write."""
         with self._lock:
             tenant = self._policy.tenants[tenant_id]
-            remaining, downgrade = self._remaining(tenant, now)
-            limit = downgrade.overage_remaining if overage and downgrade else remaining
+            remaining, downgrade, overage_key = self._remaining(tenant, now)
+            if overage and downgrade is None:
+                return False
+            limit = downgrade.overage_remaining if overage else remaining
             if amount > limit:
                 return False
-            periods = tuple((b.period, period_key(b.period, now)) for b in tenant.budgets)
+            periods = tuple((i, period_key(b.period, now)) for i, b in enumerate(tenant.budgets))
             self._holds[reservation_id] = Hold(
                 reservation_id,
                 tenant_id,
@@ -115,17 +145,34 @@ class InMemoryStateStore:
                 expires_at,
                 first_model,
                 decision_id,
+                overage_key if overage else None,
+                currency,
             )
             return True
 
-    def settle(self, reservation_id: str, actual: float) -> float:
-        """Convert a hold to actual spend. Returns the amount released."""
+    def _charge(self, hold: Hold, amount: float) -> None:
+        for key in hold.periods:
+            ledger = self._overage_spent if key == hold.overage_budget else self._spent
+            ledger[(hold.tenant, *key)] = ledger.get((hold.tenant, *key), 0.0) + amount
+
+    def settle(self, reservation_id: str, actual: float) -> float | None:
+        """Convert a hold to actual spend and return the amount released.
+
+        Idempotent: settling a hold that was already settled, for example by the expired-hold
+        reconciler while the call was still running, charges only the difference and returns
+        None. That is the true-up for a request that outlived its hold (ADR 0013, item 2).
+        """
         with self._lock:
-            hold = self._holds.pop(reservation_id)
-            ledger = self._overage_spent if hold.overage else self._spent
-            for period, key in hold.periods:
-                ledger[(hold.tenant, period, key)] = ledger.get((hold.tenant, period, key), 0.0)
-                ledger[(hold.tenant, period, key)] += actual
+            hold = self._holds.pop(reservation_id, None)
+            if hold is None:
+                if reservation_id not in self._settled:
+                    raise KeyError(reservation_id)
+                hold, charged = self._settled[reservation_id]
+                self._charge(hold, actual - charged)
+                self._settled[reservation_id] = (hold, actual)
+                return None
+            self._charge(hold, actual)
+            self._settled[reservation_id] = (hold, actual)
             return max(hold.amount - actual, 0.0)
 
     def release(self, reservation_id: str) -> None:
@@ -137,8 +184,17 @@ class InMemoryStateStore:
             return [h for h in self._holds.values() if h.expires_at <= now]
 
     def spent(self, tenant_id: str, period: str, now: datetime) -> float:
+        """Spend charged to the tenant's first budget with this period."""
         with self._lock:
-            return self._spent.get((tenant_id, period, period_key(period, now)), 0.0)
+            budgets = self._policy.tenants[tenant_id].budgets
+            i = next(i for i, b in enumerate(budgets) if b.period == period)
+            return self._spent.get((tenant_id, i, period_key(period, now)), 0.0)
+
+    def overage_spent(self, tenant_id: str, period: str, now: datetime) -> float:
+        with self._lock:
+            budgets = self._policy.tenants[tenant_id].budgets
+            i = next(i for i, b in enumerate(budgets) if b.period == period)
+            return self._overage_spent.get((tenant_id, i, period_key(period, now)), 0.0)
 
     # ------------------------------------------------------------ pins
 

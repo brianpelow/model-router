@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from .evidence import latest_outcomes
 from .model import Catalog
+
+UNATTRIBUTED = "unattributed"
 
 
 def export_rows(
@@ -19,6 +22,9 @@ def export_rows(
     attribution_keys: tuple[str, ...] = (),
 ) -> list[dict]:
     by_id = {d["decision_id"]: d for d in decisions}
+    # One outcome per decision, so a true-up never double counts a synthesized charge.
+    outcomes = list(latest_outcomes(outcomes).values())
+    currency = next(iter(catalog.models.values())).price.currency
     totals: dict[tuple, dict] = defaultdict(
         lambda: {
             "requests": 0,
@@ -30,9 +36,11 @@ def export_rows(
     )
     for outcome in outcomes:
         decision = by_id.get(outcome["decision_id"])
-        if decision is None:
-            continue
         day = outcome["timestamp"][:10]
+        if decision is None:
+            # The decision is outside this export, for example decided before midnight and
+            # settled after. The cost is still reported, as unattributed (ADR 0013, item 11).
+            decision = {"tenant": UNATTRIBUTED, "request": {"headers": {}}}
         headers = {k.lower(): v for k, v in decision["request"]["headers"].items()}
         attribution = tuple(
             (key, headers.get(f"x-route-attr-{key}"))
@@ -70,7 +78,7 @@ def export_rows(
             "output_tokens": t["output_tokens"],
             "model_cost": round(t["model_cost"], 10),
             "fallback_cost": round(t["fallback_cost"], 10),
-            "currency": model.price.currency if model else "USD",
+            "currency": currency,
         }
         if model is not None:
             row["model_developer"] = model.provider

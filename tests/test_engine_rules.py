@@ -10,7 +10,15 @@ import pytest
 from conftest import GOLDEN, load_yaml
 
 from model_router.engine import decide
-from model_router.model import Catalog, Policy, Request, SessionPin, Snapshot, parse_instant
+from model_router.model import (
+    Catalog,
+    ConfigError,
+    Policy,
+    Request,
+    SessionPin,
+    Snapshot,
+    parse_instant,
+)
 
 CLOCK = parse_instant("2026-12-13T12:00:00Z")
 POLICY_DOC = load_yaml(GOLDEN / "policy.yaml")
@@ -90,17 +98,14 @@ def test_attested_attribute_from_an_attester_routes_and_others_are_refused():
 
 @pytest.mark.requirement("THR-ATTR-STEER")
 def test_custom_attributes_cannot_set_data_class():
+    """A policy cannot declare an attribute named after a built-in one (ADR 0013, item 6),
+    so a caller can never reach data_class through X-Route-Attr-."""
+
     def declare(p):
         p["attributes"].append({"name": "data_class", "values": ["public"], "source": "caller"})
 
-    policy, catalog = build(policy_edit=declare)
-    d = decide(
-        req(**{"X-Route-Task": "summarize", "X-Route-Attr-data_class": "public"}),
-        policy,
-        catalog,
-        snap(),
-    )
-    assert d.attributes["data_class"] == ("confidential", "defaulted")
+    with pytest.raises(ConfigError, match="reserved"):
+        build(policy_edit=declare)
 
 
 @pytest.mark.requirement("ALG-03", "COST-WORST-CASE")

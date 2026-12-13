@@ -155,6 +155,11 @@ class Catalog:
         ids = [m.id for m in models]
         if len(ids) != len(set(ids)):
             raise ConfigError("duplicate model id in catalog")
+        currencies = {m.price.currency for m in models}
+        if len(currencies) > 1:
+            # Section 3.1: one currency per deployment. Costs are summed across models, so a
+            # second currency would be added as if it were the first (ADR 0013, item 12).
+            raise ConfigError(f"catalog mixes currencies {sorted(currencies)}")
         return Catalog({m.id: m for m in models})
 
 
@@ -224,6 +229,11 @@ class Policy:
     @staticmethod
     def from_dict(d: dict[str, Any]) -> Policy:
         defaults = d["defaults"]
+        reserved = {"task_type", "data_class", "max_tokens"} & {
+            a["name"] for a in d.get("attributes", ())
+        }
+        if reserved:
+            raise ConfigError(f"attribute names reserved by the router: {sorted(reserved)}")
         attributes = {
             a["name"]: Attribute(
                 name=a["name"],

@@ -17,7 +17,7 @@ import yaml
 
 from .cost_export import export_rows
 from .engine import decide
-from .evidence import missing_outcomes, verify_chain
+from .evidence import latest_outcomes, missing_outcomes, verify_chain
 from .explain import explain
 from .lint import ERROR, classify_change, lint
 from .model import Catalog, Policy, Request, SessionPin, Snapshot, parse_instant
@@ -186,7 +186,7 @@ def cmd_verify(args) -> int:
 
 def cmd_replay(args) -> int:
     policy_doc, catalog_doc = load_doc(args.policy), load_doc(args.catalog)
-    decisions = [r for r in load_records(args.records) if r["record_type"] == "decision"]
+    decisions = [r for r in load_records(args.records) if r.get("record_type") == "decision"]
     mismatched = 0
     for record in decisions:
         result = replay(record, policy_doc, catalog_doc)
@@ -208,8 +208,8 @@ def _factors(text: str | None) -> TokenFactors:
 
 def cmd_simulate(args) -> int:
     records = load_records(args.records)
-    decisions = [r for r in records if r["record_type"] == "decision"]
-    outcomes = {r["decision_id"]: r for r in records if r["record_type"] == "outcome"}
+    decisions = [r for r in records if r.get("record_type") == "decision"]
+    outcomes = latest_outcomes(records)
     catalog_doc = load_doc(args.catalog)
     if args.block_provider:
         catalog_doc = block_provider(catalog_doc, args.block_provider)
@@ -239,8 +239,8 @@ def cmd_simulate(args) -> int:
 def cmd_export_cost(args) -> int:
     records = load_records(args.records)
     rows = export_rows(
-        [r for r in records if r["record_type"] == "decision"],
-        [r for r in records if r["record_type"] == "outcome"],
+        [r for r in records if r.get("record_type") == "decision"],
+        [r for r in records if r.get("record_type") == "outcome"],
         Catalog.from_dict(load_doc(args.catalog)),
         tuple(args.attribution or ()),
     )

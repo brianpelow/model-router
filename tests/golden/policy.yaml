@@ -1,0 +1,78 @@
+# Golden fixture policy. Synthetic. Rule order matters: first match wins.
+schema_version: "1.0"
+defaults:
+  data_classes: [public, internal, confidential, restricted]
+  default_data_class: confidential
+  max_output_tokens: 4096
+  max_request_bytes: 1048576
+  price_staleness_days: 30
+  evaluation_staleness_days: 180
+  session_idle_seconds: 1800
+  control_plane_cache_seconds: 60
+  egress_firewall: {mode: "on"}
+  fallback: {max_attempts: 2}
+attributes:
+  - {name: complexity, values: [low, high], source: attested, attesters: [classifier-svc]}
+tenants:
+  - id: t-app
+    entitlements:
+      task_types: [chat, summarize, extract, code, review, translate]
+      max_data_class: confidential
+      residency: [us]
+    budgets:
+      - {period: month, limit: 100, on_exhaust: reject}
+    mode: enforce
+    fail_mode: closed
+  - id: t-restricted
+    entitlements:
+      task_types: [summarize, classify, chat]
+      max_data_class: restricted
+      residency: [us]
+    budgets:
+      - {period: month, limit: 100, on_exhaust: reject}
+    mode: enforce
+    fail_mode: closed
+rules:
+  - id: code-agent
+    match: {task_type: code}
+    candidates: [m-large, m-medium]
+    strategy: ordered
+    affinity: sticky_until_ineligible
+    fallback: {max_attempts: 2}
+  - id: summarize-cheap
+    match: {task_type: summarize}
+    candidates: [m-unevaluated, m-small, m-medium, m-large]
+    strategy: cheapest_eligible
+    constraints: {max_cost_per_request: 0.10, min_quality_tier: 2}
+    affinity: sticky_until_ineligible
+    fallback: {max_attempts: 2}
+  - id: extract-json
+    match: {task_type: extract}
+    candidates: [m-small, m-medium, m-large]
+    strategy: cheapest_eligible
+    constraints: {capabilities_required: [json_mode]}
+    fallback: {max_attempts: 2}
+  - id: chat-fast
+    match: {task_type: chat}
+    candidates: [m-third, m-small, m-medium, m-eu, m-blocked, m-retired]
+    strategy: lowest_latency_eligible
+    affinity: sticky_until_ineligible
+    fallback: {max_attempts: 3}
+  - id: review-quality
+    match: {task_type: review}
+    candidates: [m-medium, m-large, m-third]
+    strategy: highest_quality_within_cost
+    constraints: {max_cost_per_request: 0.20}
+    affinity: sticky_until_ineligible
+    fallback: {max_attempts: 2}
+  - id: classify-delegated
+    match: {task_type: classify}
+    candidates: [pr-family]
+    strategy: ordered
+    affinity: sticky_until_ineligible
+    fallback: {max_attempts: 1}
+  - id: catch-all
+    match: {}
+    candidates: [m-large]
+    strategy: ordered
+    fallback: {max_attempts: 1}

@@ -1,0 +1,337 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/brianpelow/model-router/schema/decision-record.schema.json",
+  "title": "Decision record",
+  "description": "Written durably before dispatch, or as the only record of a refusal. Framework section 3.4.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "record_type": {
+      "const": "decision"
+    },
+    "decision_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "mode": {
+      "enum": [
+        "enforce",
+        "observe"
+      ]
+    },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "provenance": {
+            "enum": [
+              "supplied",
+              "defaulted",
+              "capped"
+            ]
+          },
+          "attester": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "value",
+          "provenance"
+        ]
+      }
+    },
+    "policy_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "catalog_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "config_provenance": {
+      "type": "object",
+      "properties": {
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "pull_request": {
+          "type": "string",
+          "minLength": 1
+        },
+        "approvers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "commit"
+      ]
+    },
+    "state_snapshot": {
+      "type": "object",
+      "properties": {
+        "clock": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "budget_remaining": {
+          "type": "number",
+          "minimum": 0
+        },
+        "breakers_open": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "uniqueItems": true
+        },
+        "session_pin": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+                },
+                "last_used": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "model",
+                "last_used"
+              ]
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "clock",
+        "budget_remaining",
+        "breakers_open"
+      ]
+    },
+    "rule_id": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "eliminated": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "code": {
+            "enum": [
+              "E_STATUS",
+              "E_DATA_CLASS",
+              "E_RESIDENCY",
+              "E_CAPABILITY",
+              "E_CONTEXT",
+              "E_COST_CEILING",
+              "E_QUALITY_FLOOR",
+              "E_CIRCUIT_OPEN",
+              "E_BUDGET"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "model",
+          "code"
+        ]
+      }
+    },
+    "ranked": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+      }
+    },
+    "pin": {
+      "enum": [
+        "none",
+        "honored",
+        "broken",
+        "expired"
+      ]
+    },
+    "hint": {
+      "enum": [
+        "none",
+        "applied",
+        "eliminated",
+        "ignored_unknown",
+        "ignored_strategy",
+        "overridden_by_pin"
+      ]
+    },
+    "affinity_broken": {
+      "type": "boolean"
+    },
+    "reservation": {
+      "type": "object",
+      "properties": {
+        "reservation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hold": {
+          "type": "number",
+          "minimum": 0
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reservation_id",
+        "hold",
+        "currency"
+      ]
+    },
+    "refusal": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                400,
+                402,
+                422,
+                429,
+                503,
+                504
+              ]
+            },
+            "code": {
+              "enum": [
+                "E_ENTITLEMENT",
+                "E_UNDECLARED_ATTRIBUTE",
+                "E_BAD_HEADER",
+                "E_NO_ELIGIBLE",
+                "E_BUDGET",
+                "E_ALL_UNAVAILABLE",
+                "E_RATE_LIMITED",
+                "E_EVIDENCE_UNAVAILABLE",
+                "E_DEADLINE"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "code"
+          ]
+        }
+      ]
+    },
+    "delegated_selection": {
+      "type": "boolean"
+    },
+    "trace_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "span_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "writer_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "chain_epoch": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "prev_record_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "record_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "record_type",
+    "decision_id",
+    "timestamp",
+    "tenant",
+    "mode",
+    "attributes",
+    "policy_sha256",
+    "catalog_sha256",
+    "config_provenance",
+    "state_snapshot",
+    "rule_id",
+    "eliminated",
+    "ranked",
+    "pin",
+    "hint",
+    "refusal",
+    "trace_id",
+    "span_id",
+    "writer_id",
+    "chain_epoch",
+    "sequence",
+    "prev_record_sha256",
+    "record_sha256"
+  ]
+}

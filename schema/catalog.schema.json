@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/brianpelow/model-router/schema/catalog.schema.json",
+  "title": "Model catalog",
+  "description": "Every model the router may call. Framework section 3.1 and Appendix A.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "kind": {
+            "enum": [
+              "model",
+              "inference_profile",
+              "prompt_router"
+            ]
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "description": "bedrock, openai_compatible, fake, or an adapter-registered name"
+          },
+          "provider_model_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "regions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "residency": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "context_window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "streaming",
+                "tools",
+                "json_mode",
+                "vision",
+                "reasoning"
+              ]
+            },
+            "uniqueItems": true
+          },
+          "data_classes_allowed": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "quality_tier": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5
+              },
+              {
+                "const": "unevaluated"
+              }
+            ]
+          },
+          "quality_evidence": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evaluated_on": {
+            "type": "string",
+            "format": "date"
+          },
+          "latency_tier": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "price": {
+            "type": "object",
+            "properties": {
+              "input_per_mtok": {
+                "type": "number",
+                "minimum": 0
+              },
+              "output_per_mtok": {
+                "type": "number",
+                "minimum": 0
+              },
+              "cache_read_per_mtok": {
+                "type": "number",
+                "minimum": 0
+              },
+              "cache_write_per_mtok": {
+                "type": "number",
+                "minimum": 0
+              },
+              "long_context_bands": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "above_input_tokens": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "input_per_mtok": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "output_per_mtok": {
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "above_input_tokens",
+                    "input_per_mtok",
+                    "output_per_mtok"
+                  ]
+                }
+              },
+              "service_tier": {
+                "type": "string",
+                "minLength": 1
+              },
+              "batch_rate": {
+                "type": "object",
+                "properties": {
+                  "input_per_mtok": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "output_per_mtok": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "input_per_mtok",
+                  "output_per_mtok"
+                ]
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "effective_date": {
+                "type": "string",
+                "format": "date"
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "input_per_mtok",
+              "output_per_mtok",
+              "currency",
+              "effective_date",
+              "source"
+            ]
+          },
+          "status": {
+            "enum": [
+              "active",
+              "deprecated",
+              "blocked"
+            ]
+          },
+          "retire_after": {
+            "type": "string",
+            "format": "date"
+          },
+          "owner": {
+            "type": "string",
+            "minLength": 1
+          },
+          "risk_tier": {
+            "type": "string",
+            "minLength": 1
+          },
+          "approval_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "assessment_ref": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "provider",
+          "provider_model_id",
+          "regions",
+          "residency",
+          "context_window",
+          "max_output_tokens",
+          "capabilities",
+          "data_classes_allowed",
+          "quality_tier",
+          "latency_tier",
+          "price",
+          "status",
+          "owner",
+          "risk_tier",
+          "approval_ref",
+          "assessment_ref"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "prompt_router"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "members"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "members"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "quality_tier": {
+                  "type": "integer"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "quality_evidence",
+                "evaluated_on"
+              ]
+            }
+          }
+        ]
+      },
+      "minItems": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "models"
+  ]
+}

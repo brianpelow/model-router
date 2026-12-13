@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/brianpelow/model-router/schema/request-headers.schema.json",
+  "title": "Request routing headers",
+  "description": "Routing attributes a caller may send. The request body stays a standard provider-neutral body. Framework section 3.3.",
+  "type": "object",
+  "properties": {
+    "X-Route-Task": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "X-Route-Data-Class": {
+      "type": "string",
+      "minLength": 1
+    },
+    "X-Route-Session": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,128}$"
+    },
+    "X-Route-Dry-Run": {
+      "enum": [
+        "true",
+        "false"
+      ]
+    },
+    "X-Route-Version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+$"
+    }
+  },
+  "additionalProperties": false,
+  "patternProperties": {
+    "^X-Route-Attr-[a-z][a-z0-9_]{0,30}$": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

@@ -11,9 +11,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CANONICAL_APACHE_BLOB = "d645695673349e3947e8e5ae42332d0ac3164cd7"
 REQUIRED = [
-    "README.md", "LICENSE", "NOTICE", "SECURITY.md", "CONTRIBUTING.md",
-    "CODE_OF_CONDUCT.md", "SUPPORT.md", "CHANGELOG.md", "CITATION.cff",
-    "ROADMAP.md", "docs/framework.md", ".github/CODEOWNERS",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "SUPPORT.md",
+    "CHANGELOG.md",
+    "CITATION.cff",
+    "ROADMAP.md",
+    "docs/framework.md",
+    ".github/CODEOWNERS",
+    "AGENTS.md",
 ]
 TEXT_SUFFIXES = {".md", ".yml", ".yaml", ".cff", ".py", ".json", ".tf", ".toml"}
 

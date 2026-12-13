@@ -4,11 +4,11 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Status: building R1](https://img.shields.io/badge/status-building%20R1-orange.svg)](ROADMAP.md)
-[![Framework v1.0](https://img.shields.io/badge/framework-v1.0-informational.svg)](docs/framework.md)
+[![Framework v1.1](https://img.shields.io/badge/framework-v1.1-informational.svg)](docs/framework.md)
 
 `model-router` sits between your applications and the models they call. For every request it decides which model may serve it, which one should, and what that cost, and it writes a record anyone can replay to get the same answer.
 
-> **Status, December 2026.** The design was accepted after an independent review ([framework v1.0](docs/framework.md), [review history](docs/design/review-history.md)). Nothing is installable yet. Until R1 ships, everything under "Planned interface" below is the interface the framework specifies, not working software. The central claim is tested first: if decisions can't be replayed exactly, the build stops for a redesign. Maintained by [brianpelow](https://github.com/brianpelow), who owns the schemas, ADR approval and releases.
+> **Status, December 2026.** The design was accepted after an independent review ([framework](docs/framework.md), [review history](docs/design/review-history.md)). Nothing is installable yet. Batch 1, the schemas and golden decision fixtures, is in [`schema/`](schema/) and [`tests/golden/`](tests/golden/). Until R1 ships, everything under "Planned interface" below is the interface the framework specifies, not working software. The central claim is tested first: if decisions can't be replayed exactly, the build stops for a redesign. Maintained by [brianpelow](https://github.com/brianpelow), who owns the schemas, ADR approval and releases.
 >
 > **What helps most now:** read the framework and open an issue on anything you wouldn't approve, or volunteer for the batch 1 walkthrough (author a policy against the schemas before the engine exists). Watch the repo to get R1.
 
@@ -74,25 +74,27 @@ What the platform team writes behind it: a catalog entry that describes a model 
 
 ```yaml
 # catalog.yaml (illustrative)
-- id: general-small
-  kind: model
-  provider: bedrock
-  provider_model_id: example.small-model-v1
-  regions: [us-east-1]
-  residency: [us]
-  context_window: 128000
-  max_output_tokens: 4096
-  capabilities: [streaming, tools]
-  data_classes_allowed: [public, internal]
-  quality_tier: unevaluated
-  latency_tier: 2
-  price: { input_per_mtok: 0.25, output_per_mtok: 1.25, currency: USD,
-           effective_date: 2026-12-01, source: provider pricing page }
-  status: active
-  owner: platform-team
-  risk_tier: low
-  approval_ref: EXAMPLE-0001
-  assessment_ref: EXAMPLE-VENDOR-01
+schema_version: "1.0"
+models:
+  - id: general-small
+    kind: model
+    provider: bedrock
+    provider_model_id: example.small-model-v1
+    regions: [us-east-1]
+    residency: [us]
+    context_window: 128000
+    max_output_tokens: 4096
+    capabilities: [streaming, tools]
+    data_classes_allowed: [public, internal]
+    quality_tier: unevaluated
+    latency_tier: 2
+    price: { input_per_mtok: 0.25, output_per_mtok: 1.25, currency: USD,
+             effective_date: 2026-12-01, source: provider pricing page }
+    status: active
+    owner: platform-team
+    risk_tier: low
+    approval_ref: EXAMPLE-0001
+    assessment_ref: EXAMPLE-VENDOR-01
 
 # policy.yaml (illustrative, one rule plus the required catch-all)
 rules:
@@ -121,7 +123,7 @@ Open-source and managed AI gateways already proxy requests, switch providers and
 
 | Document | What's in it |
 |---|---|
-| [Framework v1.0](docs/framework.md) | The full requirements: principles, schemas, the decision algorithm, the AWS reference deployment, reliability, security, governance, cost and the build plan |
+| [Framework](docs/framework.md) | The full requirements: principles, schemas, the decision algorithm, the AWS reference deployment, reliability, security, governance, cost and the build plan |
 | [ROADMAP.md](ROADMAP.md) | Where the build stands, release gates and the conditions that stop the work |
 | [Review history](docs/design/review-history.md) | How the framework was reviewed before acceptance |
 

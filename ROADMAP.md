@@ -1,10 +1,10 @@
 # Roadmap
 
-**Now (December 13, 2026): batch 1, scaffold and contracts. Nothing has shipped.**
+**Now (December 13, 2026): batch 1 is built and awaiting its outside-practitioner walkthrough. Nothing has shipped.**
 
 Releases are gated, not dated. Each gate is recorded here with the date it passed or failed. The working target is batches 1 to 4 and 6 within eight weeks of the framework's acceptance, by February 7, 2027. Batch 5 waits for the R1 gate.
 
-The build follows [framework v1.0](docs/framework.md), section 13. Each batch ends with CI green on main and its acceptance shown by command output, and each gets an independent review against the framework before merge. A box is ticked only when its acceptance criteria pass.
+The build follows the [framework](docs/framework.md), section 13. Each batch ends with CI green on main and its acceptance shown by command output, and each gets an independent review against the framework before merge. A box is ticked only when its acceptance criteria pass.
 
 ## Releases
 
@@ -20,7 +20,7 @@ Developer experience is tracked by time to first routed request, refusals by rea
 
 Numbered as in the framework. The local experience (batch 6) comes before AWS (batch 5) so engineers can try the router without an AWS account, and so the most expensive increment waits for evidence that people want it.
 
-- [ ] **Batch 1. Scaffold and contracts.** JSON Schemas, illustrative examples, `AGENTS.md`, ADRs for each major decision, and golden decision fixtures written from the framework before any engine code. An outside-practitioner walkthrough of the schemas.
+- [ ] **Batch 1. Scaffold and contracts.** JSON Schemas, illustrative examples, `AGENTS.md`, ADRs for each major decision, and golden decision fixtures written from the framework before any engine code. An outside-practitioner walkthrough of the schemas. *Built: schemas, examples, ADRs 0001 to 0010, 37 golden fixtures and a 122-entry requirements register, with writing the fixtures producing framework v1.1. The box stays open until the walkthrough is held.*
 - [ ] **Batch 2. The engine.** `decide()`, lint, lint diff, explain and test. Property tests prove that a preference never readmits an eliminated model, that fallback stays inside the eligible set and that callers can't widen their entitlements. An import contract proves the engine performs no I/O.
 - [ ] **Batch 3. Evidence and cost.** Budget reservations, two-phase hash-chained records, replay, simulate and the FOCUS 1.5 cost export. Replay of 1,000 generated decisions must match exactly. *Ships R1.*
 - [ ] **Batch 4. Runtime.** Provider adapters, streaming, retries, breakers, session affinity and a fault-injection suite.
@@ -33,6 +33,6 @@ Numbered as in the framework. The local experience (batch 6) comes before AWS (b
 - If batch 2 can't produce an engine whose decisions replay exactly, the build stops for a redesign before any infrastructure is written. That is the framework's central claim, so it's tested first.
 - If R1 draws no adoption signal within 90 days, scope holds at the library and the local gateway, and batch 5 isn't built.
 
-## Not in framework v1.0
+## Not in framework v1.1
 
 Semantic caching, PII redaction, learned routing as the decider, prompt rewriting, multi-Region active-active, the Responses API ingress, and agent identity or delegated authority. Each is a candidate for a later version, and none is promised.

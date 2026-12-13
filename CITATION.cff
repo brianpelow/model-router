@@ -7,7 +7,7 @@ authors:
     given-names: Brian
 repository-code: "https://github.com/brianpelow/model-router"
 license: Apache-2.0
-version: "framework-v1.0"
+version: "framework-v1.1"
 date-released: "2026-12-13"
 keywords:
   - model routing

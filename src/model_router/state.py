@@ -9,10 +9,19 @@ from __future__ import annotations
 
 import math
 import threading
+from collections import deque
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from .model import Downgrade, Policy, SessionPin, Snapshot, Tenant
+
+
+class StateUnavailable(RuntimeError):
+    """The state store could not be read or written. Requests fail closed unless the
+    tenant declares fail-open (section 6.3)."""
+
+
+RATE_WINDOW = timedelta(seconds=60)
 
 
 def period_key(period: str, now: datetime) -> str:
@@ -51,9 +60,15 @@ class InMemoryStateStore:
         self._holds: dict[str, Hold] = {}
         self._settled: dict[str, tuple[Hold, float]] = {}
         self._pins: dict[tuple[str, str], SessionPin] = {}
+        self._rate: dict[str, deque] = {}  # tenant -> (time, tokens)
         self.breakers_open: set[str] = set()
         self.blocked_models: set[str] = set()
         self.disabled_tenants: set[str] = set()
+
+    def set_policy(self, policy: Policy) -> None:
+        """Use a newly loaded policy for budgets and rate limits from now on."""
+        with self._lock:
+            self._policy = policy
 
     # ------------------------------------------------------------ budgets
 
@@ -195,6 +210,43 @@ class InMemoryStateStore:
             budgets = self._policy.tenants[tenant_id].budgets
             i = next(i for i, b in enumerate(budgets) if b.period == period)
             return self._overage_spent.get((tenant_id, i, period_key(period, now)), 0.0)
+
+    def charge(self, tenant_id: str, amount: float, now: datetime) -> None:
+        """Record spend with no hold: observe mode and fail-open requests (P9, section 6.3).
+
+        Nothing was reserved, so nothing is enforced, but the spend still counts against
+        every budget so the exceptions report and later requests see it.
+        """
+        with self._lock:
+            tenant = self._policy.tenants[tenant_id]
+            for i, b in enumerate(tenant.budgets):
+                key = (tenant_id, i, period_key(b.period, now))
+                self._spent[key] = self._spent.get(key, 0.0) + amount
+
+    # ------------------------------------------------------------ rate limits
+
+    def admit(self, tenant_id: str, tokens: int, now: datetime) -> float | None:
+        """Count a request against the tenant's rate limits over the last 60 seconds.
+
+        Returns None if it is admitted, or the seconds until it would be (429 with
+        Retry-After). A refused request is not counted.
+        """
+        with self._lock:
+            tenant = self._policy.tenants[tenant_id]
+            rpm, tpm = tenant.requests_per_minute, tenant.tokens_per_minute
+            if rpm is None and tpm is None:
+                return None
+            q = self._rate.setdefault(tenant_id, deque())
+            while q and q[0][0] <= now - RATE_WINDOW:
+                q.popleft()
+            over_requests = rpm is not None and len(q) + 1 > rpm
+            over_tokens = tpm is not None and sum(t for _, t in q) + tokens > tpm
+            if over_requests or over_tokens:
+                if not q:
+                    return RATE_WINDOW.total_seconds()  # a single request over the token cap
+                return max((q[0][0] + RATE_WINDOW - now).total_seconds(), 1.0)
+            q.append((now, tokens))
+            return None
 
     # ------------------------------------------------------------ pins
 

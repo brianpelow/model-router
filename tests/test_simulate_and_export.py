@@ -35,7 +35,8 @@ def dispatcher(model, request):
     outcome = "throttled" if model.id == "m-large" else "ok"
     out = 300 if outcome == "ok" else 0
     tokens = request.estimated_input_tokens if outcome == "ok" else 0
-    return Attempt(model.id, outcome, 50, tokens, out, provider_reported_model="x")
+    reported = model.members[0] if model.members else model.provider_model_id
+    return Attempt(model.id, outcome, 50, tokens, out, provider_reported_model=reported)
 
 
 @pytest.fixture(scope="module")

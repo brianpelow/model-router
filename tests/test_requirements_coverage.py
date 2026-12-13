@@ -1,7 +1,8 @@
 """Every requirement verified in a shipped batch has a test or fixture that names it.
 
 Section 12.3. A requirement with no test is a claim with no evidence behind it.
-Batches ship in order; raise SHIPPED as each batch is accepted.
+Batches ship in order; raise SHIPPED as each batch is accepted. Release gates
+(verified_in: release) are judged by people, not tests, and are recorded in ROADMAP.md.
 """
 
 import re
@@ -10,7 +11,7 @@ from pathlib import Path
 import pytest
 from conftest import GOLDEN, ROOT, load_yaml
 
-SHIPPED = {"1", "2"}
+SHIPPED = {"1", "2", "3"}
 REGISTER = load_yaml(ROOT / "requirements" / "register.yaml")["requirements"]
 MARKER = re.compile(r"requirement\(([^)]*)\)")
 

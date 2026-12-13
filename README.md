@@ -3,12 +3,12 @@
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Status: building R1](https://img.shields.io/badge/status-building%20R1-orange.svg)](ROADMAP.md)
-[![Framework v1.2](https://img.shields.io/badge/framework-v1.2-informational.svg)](docs/framework.md)
+[![Status: R1 built, gate pending](https://img.shields.io/badge/status-R1%20built%2C%20gate%20pending-orange.svg)](ROADMAP.md)
+[![Framework v1.3](https://img.shields.io/badge/framework-v1.3-informational.svg)](docs/framework.md)
 
 `model-router` sits between your applications and the models they call. For every request it decides which model may serve it, which one should, and what that cost, and it writes a record anyone can replay to get the same answer.
 
-> **Status, December 2026.** The design was accepted after an independent review ([framework](docs/framework.md), [review history](docs/design/review-history.md)). Nothing is published to a package index yet. The decision engine and the `router lint`, `diff`, `explain` and `test` commands run from source today (below). R1 completes in batch 3 with `replay` and `simulate`. Everything under "Planned interface" below is the gateway the framework specifies, not working software yet. The central claim is tested first: if decisions can't be replayed exactly, the build stops for a redesign. Maintained by [brianpelow](https://github.com/brianpelow), who owns the schemas, ADR approval and releases.
+> **Status, December 2026.** The design was accepted after an independent review ([framework](docs/framework.md), [review history](docs/design/review-history.md)). Nothing is published to a package index yet. The R1 library and CLI run from source today (below): the decision engine, `lint`, `diff`, `explain`, `test`, `verify`, `replay`, `simulate` and `export-cost`. R1 is released once outside practitioners pass its gate. Everything under "Planned interface" below is the gateway the framework specifies, not working software yet. The central claim is tested first: if decisions can't be replayed exactly, the build stops for a redesign. Maintained by [brianpelow](https://github.com/brianpelow), who owns the schemas, ADR approval and releases.
 >
 > **What helps most now:** read the framework and open an issue on anything you wouldn't approve, or volunteer for the batch 1 walkthrough (author a policy against the schemas before the engine exists). Watch the repo to get R1.
 
@@ -52,6 +52,19 @@ uv run router test --policy tests/golden/policy.yaml --catalog tests/golden/cata
 ```
 
 `explain` prints the matched rule, every eliminated model with its reason code, the ranking and the budget hold. `test` runs the 37 golden decisions, written before the engine existed, and the engine reproduces all of them.
+
+The evidence commands work on a chain of records. `examples/records/chain.jsonl` was written by the reference pipeline:
+
+```bash
+uv run router verify examples/records/chain.jsonl
+uv run router replay --policy examples/basic/policy.yaml --catalog examples/basic/catalog.yaml \
+  examples/records/chain.jsonl
+uv run router simulate --policy examples/basic/policy.yaml --catalog examples/basic/catalog.yaml \
+  examples/records/chain.jsonl --block-provider bedrock
+uv run router export-cost --catalog examples/basic/catalog.yaml examples/records/chain.jsonl
+```
+
+`verify` checks the hash chain and lists any request with no outcome record. `replay` decides each request again from the record and the configuration it names and confirms the result is identical. `simulate` decides the same requests under a different configuration and reports what changes, what could no longer be served and a cost range, never a single savings figure. `export-cost` writes daily rows aligned to FOCUS 1.5.
 
 ## Planned interface: one base URL, two headers, one replayable record
 

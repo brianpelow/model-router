@@ -1,6 +1,6 @@
 # Roadmap
 
-**Now (December 13, 2026): batch 2, the engine, is done. Batch 1 awaits its outside-practitioner walkthrough. Batch 3 is next. Nothing has been released.**
+**Now (December 13, 2026): batches 2 and 3 are done, so the R1 library and CLI are built. R1 is released when outside practitioners pass the walkthrough gate. Batch 4 is next. Nothing has been released.**
 
 Releases are gated, not dated. Each gate is recorded here with the date it passed or failed. The working target is batches 1 to 4 and 6 within eight weeks of the framework's acceptance, by February 7, 2027. Batch 5 waits for the R1 gate.
 
@@ -10,7 +10,7 @@ The build follows the [framework](docs/framework.md), section 13. Each batch end
 
 | Release | Who it serves | Contents | Gate to proceed | Status |
 |---|---|---|---|---|
-| R1 | Policy authors and reviewers | Policy library and CLI: `lint`, `test`, `explain`, `replay`, `simulate` | Outside practitioners author a policy from the docs alone, and a lint-clean policy over an outside catalog takes under a day | Building |
+| R1 | Policy authors and reviewers | Policy library and CLI: `lint`, `test`, `explain`, `replay`, `simulate` | Outside practitioners author a policy from the docs alone, and a lint-clean policy over an outside catalog takes under a day | Built, gate pending |
 | R2 | Application engineers | Local gateway with Docker Compose, Chat Completions ingress, Bedrock and OpenAI-compatible adapters | First routed request within 15 minutes of cloning, and the supplied-versus-defaulted header rate read from observe-mode records | Not started |
 | R3 | Platform teams | AWS reference deployment in Terraform | At least three issues or pull requests from people other than the maintainer within 90 days of R1 | Not started |
 
@@ -22,7 +22,7 @@ Numbered as in the framework. The local experience (batch 6) comes before AWS (b
 
 - [ ] **Batch 1. Scaffold and contracts.** JSON Schemas, illustrative examples, `AGENTS.md`, ADRs for each major decision, and golden decision fixtures written from the framework before any engine code. An outside-practitioner walkthrough of the schemas. *Built: schemas, examples, ADRs 0001 to 0010, 37 golden fixtures and a 122-entry requirements register, with writing the fixtures producing framework v1.1. The box stays open until the walkthrough is held.*
 - [x] **Batch 2. The engine.** `decide()`, lint, lint diff, explain and test. Property tests prove that a preference never readmits an eliminated model, that fallback stays inside the eligible set and that callers can't widen their entitlements. An import contract proves the engine performs no I/O. *Done December 13, 2026: the engine reproduced all 37 golden fixtures, unedited, on its first run, so the central claim held. Built ahead of the batch 1 walkthrough at the maintainer's call; anything the walkthrough changes in the schema arrives through an ADR.*
-- [ ] **Batch 3. Evidence and cost.** Budget reservations, two-phase hash-chained records, replay, simulate and the FOCUS 1.5 cost export. Replay of 1,000 generated decisions must match exactly. *Ships R1.*
+- [x] **Batch 3. Evidence and cost.** Budget reservations, two-phase hash-chained records, replay, simulate and the FOCUS 1.5 cost export. Replay of 1,000 generated decisions must match exactly. *Done December 13, 2026: 1,000 generated decisions replay exactly, every tamper attack in the suite is detected, and concurrent requests cannot overspend a budget. Completes the R1 build; R1 ships when its gate passes.*
 - [ ] **Batch 4. Runtime.** Provider adapters, streaming, retries, breakers, session affinity and a fault-injection suite.
 - [ ] **Batch 6. Local experience.** Compose demo, docs, runbooks, migration guide and a load test. *Ships R2.*
 - [ ] **Batch 5. AWS reference.** Terraform modules, generated IAM, egress allowlist, reconciliation and a zone-loss experiment. Applied once to a sandbox account, measured, published with a dated cost and destroyed. *Ships R3.*

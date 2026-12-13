@@ -2,7 +2,7 @@
 
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
-Status: Accepted. Version 1.0, December 13, 2026. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump.
+Status: Accepted. Version 1.1, December 13, 2026. Version 1.1 folds in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
 
 ## Summary
 
@@ -87,7 +87,7 @@ The configuration files are the model catalog and the routing policy. The contra
 
 The catalog lists every model the router may call, with its provider identifier, regions, residency, context window, capabilities, permitted data classes, price and status. It doubles as the adopter's model inventory for governance, so each entry also carries `owner`, `risk_tier`, `approval_ref` (the adopter's inventory or approval identifier), `assessment_ref` for the provider's third-party assessment and `evaluated_on`.
 
-The router never invents quality. `quality_tier` is set by the adopter from its own evaluations and must cite `quality_evidence`. A model with no evaluation is marked `unevaluated`, which strategies rank last, and rules may exclude it with `min_quality_tier`. Lint warns when `evaluated_on` is older than `evaluation_staleness_days` [D17]. This lets a first adopter start without an evaluation program while keeping the gap visible.
+The router never invents quality. `quality_tier` is set by the adopter from its own evaluations and must cite `quality_evidence`. Quality tier 5 is highest. A model with no evaluation is marked `unevaluated`, which ranks below tier 1 and fails any `min_quality_tier`. Latency tier 1 is fastest. Lint warns when `evaluated_on` is older than `evaluation_staleness_days` [D17]. This lets a first adopter start without an evaluation program while keeping the gap visible.
 
 Prices carry input, output, cache-read and cache-write rates, optional long-context bands, service tier and batch rate, plus `currency`, `effective_date` and `source`. One currency is used per deployment. Lint rejects a price in another currency unless a dated conversion table is supplied.
 
@@ -97,7 +97,9 @@ Entries that point at a Bedrock cross-Region inference profile list every destin
 
 Tenants carry entitlements (allowed task types, highest data class, residency), budgets, rate limits, enforcement mode (`observe` or `enforce`), fail mode on state-store loss and content-capture setting. Every relaxation of a control, meaning observe mode, fail-open, content capture or disabling the egress firewall, is declared in the policy, so it passes through review as a widening change and appears in the daily exceptions report (section 8.3). An observe-mode declaration carries a required `review_by` date, and lint fails once it has passed, so observe mode stays an adoption step. The egress firewall exception is a deployment-level setting, because the firewall protects every tenant at once.
 
-Rules are evaluated in order, first match wins. A rule matches on task type, data class, tenant, required capabilities, a token-estimate range and declared custom attributes. It names ordered candidates, a strategy (`ordered`, `cheapest_eligible`, `lowest_latency_eligible`, `highest_quality_within_cost`), optional constraints (cost ceiling, quality floor, latency ceiling), session affinity and fallback settings. A policy must end with a catch-all rule, so no request falls through to undefined behavior.
+Data classes are declared once, in `defaults.data_classes`, ordered from least to most sensitive. "Above" and "most restrictive" use that order.
+
+Rules are evaluated in order, first match wins. A rule matches on task type, data class, tenant, a token-estimate range and declared custom attributes. It names ordered candidates, a strategy (`ordered`, `cheapest_eligible`, `lowest_latency_eligible`, `highest_quality_within_cost`), optional constraints (cost ceiling, quality floor, latency ceiling, required capabilities), session affinity and fallback settings. A policy must end with a catch-all rule, so no request falls through to undefined behavior.
 
 Budgets carry a period, a limit, a warning threshold and an exhaustion action. The action is `reject` or `downgrade` to a named rule with an `overage_limit`, after which the tenant is rejected, so spend after exhaustion is always capped.
 
@@ -112,7 +114,7 @@ Callers send a standard request body through an ingress adapter. Version 1 ships
 | `X-Route-Task` | Task type. Defaults to `chat` |
 | `X-Route-Data-Class` | Data classification. Defaults to the tenant's most restrictive class (P8) |
 | `X-Route-Session` | Optional session key for affinity across a multi-turn or agent loop (section 4.4) |
-| `X-Route-Attr-<name>` | A declared custom attribute. Undeclared names are rejected |
+| `X-Route-Attr-<name>` | A declared custom attribute. Undeclared names are refused with 400 `E_UNDECLARED_ATTRIBUTE` |
 | `X-Route-Dry-Run` | Returns the explain output without dispatching |
 | `X-Route-Version` | Contract version the caller expects |
 
@@ -153,13 +155,13 @@ flowchart LR
 ### 4.1 Twelve steps, and no step can readmit an eliminated model
 
 1. Authenticate the caller and resolve the tenant.
-2. Normalize attributes. Apply defaults, then cap them at the tenant's entitlements, recording provenance for each.
-3. Estimate tokens. Count input tokens with a deterministic tokenizer per model family, and take output as the request's `max_tokens` capped by policy.
+2. Normalize attributes and check entitlements. Apply defaults, recording provenance for each. A data class above the tenant's `max_data_class`, a task type outside its `task_types`, or an attested attribute from a caller without an attester credential is refused with 400 `E_ENTITLEMENT`. A class is never capped downward, because that would send data to models approved for a lower class.
+3. Estimate tokens. Count input tokens with a deterministic tokenizer per model family. Take `max_tokens` from the request, or the policy `max_output_tokens` when absent, and cap it at the policy limit, marking it `capped` when it was. For each model, worst-case output is the smaller of that value and the model's `max_output_tokens`. Worst-case cost is input tokens at the uncached input rate plus worst-case output at the output rate, and the context check is input plus worst-case output.
 4. Match the first rule.
 5. Build the candidate set from the rule, placing any session pin first (section 4.4).
 6. Apply hard filters in the fixed order of Appendix B, recording one reason code per elimination. `E_BUDGET` here compares each candidate's worst-case cost with the balance in the snapshot.
-7. Rank survivors. An eligible session pin ranks first, and the rule's strategy orders the rest. Ties break on catalog `id` in lexical order.
-8. If nothing survives, refuse with the status and body defined in Appendix B.
+7. Rank survivors. An eligible session pin ranks first, and the rule's strategy orders the rest: `ordered` keeps candidate order, `cheapest_eligible` sorts by worst-case cost ascending, `lowest_latency_eligible` by latency tier ascending, and `highest_quality_within_cost` by quality tier descending. Ties break on catalog `id` in lexical order.
+8. If nothing survives, refuse. If no candidate passed the policy filters (`E_STATUS` through `E_QUALITY_FLOOR`), the status is 422 `E_NO_ELIGIBLE`. If candidates passed them and every one then failed only on `E_BUDGET`, it is 402 `E_BUDGET`. Otherwise runtime state removed them, and it is a retryable 503 `E_ALL_UNAVAILABLE`. Appendix B defines the body.
 9. Reserve against the tenant budget with a conditional write. The hold is the highest worst-case cost in the ranked set multiplied by `max_attempts`, so fallback and billed failures stay inside it. If the write fails, refuse with `E_BUDGET`.
 10. Append the decision record to the EFS buffer and sync it. If the append fails, release the reservation and refuse (P5).
 11. Dispatch to the first ranked model under the retry rules in section 6.4.
@@ -175,7 +177,7 @@ Budgets, reservations, rate counters and session pins live in the shared state s
 
 ### 4.4 Session affinity keeps agent loops on one model
 
-Agent and multi-turn clients send many requests that share tool-call history and prompt caches. Re-deciding each turn could switch provider mid-loop, breaking cache reuse and tool-call format. `affinity` takes `none`, the default, or `sticky_until_ineligible`. With the latter and `X-Route-Session` set, the first decision pins the catalog ID that actually served the request, so a fallback on the first turn pins the fallback model. For a prompt-router target the pin is the router's catalog ID, never the member model the provider reports. An eligible pin outranks the body `model` hint, and the hint applies only when there is no pin. Pins are keyed by tenant and session key and expire after a policy-set idle time. The pin enters later decisions through the state snapshot and ranks first while eligible. Affinity never overrides a constraint. If the pinned model becomes ineligible, the record carries the reason code and `affinity_broken: true`.
+Agent and multi-turn clients send many requests that share tool-call history and prompt caches. Re-deciding each turn could switch provider mid-loop, breaking cache reuse and tool-call format. `affinity` takes `none`, the default, or `sticky_until_ineligible`. With the latter and `X-Route-Session` set, the first decision pins the catalog ID that actually served the request, so a fallback on the first turn pins the fallback model. For a prompt-router target the pin is the router's catalog ID, never the member model the provider reports. An eligible pin outranks the body `model` hint, and the hint applies only when there is no pin. Pins are keyed by tenant and session key and expire when the snapshot clock is more than `defaults.session_idle_seconds` past the pin's last use. A pin to a model the matched rule does not list is dropped as broken and never readmitted, and under `affinity: none` pins are neither read nor written. The pin enters later decisions through the state snapshot and ranks first while eligible. Affinity never overrides a constraint. If the pinned model becomes ineligible, the record carries the reason code and `affinity_broken: true`.
 
 ### 4.5 Lint, test and simulate gate every policy change
 
@@ -608,21 +610,21 @@ Each decision below was confirmed when this version was accepted. Defaults are v
 
 | Element | Fields |
 |---|---|
-| `defaults` | `default_data_class`, `max_output_tokens`, `max_request_bytes`, `price_staleness_days`, `evaluation_staleness_days`, retry and breaker defaults, session idle time, control-plane cache limit, `egress_firewall` (`on` or `exception` with an approval reference) |
+| `defaults` | `data_classes` (ordered, least to most sensitive), `default_data_class`, `max_output_tokens`, `max_request_bytes`, `price_staleness_days`, `evaluation_staleness_days`, retry and breaker defaults, session idle time, control-plane cache limit, `egress_firewall` (`on` or `exception` with an approval reference) |
 | `attributes` | name, allowed values, `source` (`caller` or `attested`), and for attested attributes the attester credentials allowed to set them |
 | `tenants` | `id`, `entitlements` (task types, max data class, residency), `budgets` (period, limit, warn_at, on_exhaust, downgrade_rule, overage_limit), `rate_limits`, `retry_budget`, `mode` with `review_by` when observe, `fail_mode`, `content_capture` |
-| `rules` | `id`, `match`, `candidates`, `strategy`, `constraints`, `affinity` (`none` or `sticky_until_ineligible`), `fallback` (`max_attempts`, `retry_on`, `per_attempt_timeout_ms`, `total_deadline_ms`, `ttft_timeout_ms`) |
+| `rules` | `id`, `match`, `candidates`, `strategy`, `constraints` (`max_cost_per_request`, `min_quality_tier`, `max_latency_tier`, `capabilities_required`), `affinity` (`none` or `sticky_until_ineligible`), `fallback` (`max_attempts`, `retry_on`, `per_attempt_timeout_ms`, `total_deadline_ms`, `ttft_timeout_ms`) |
 
 ## Appendix B. Reason codes and the error contract
 
-Hard filters apply in this order.
+Hard filters apply in this order. Eliminated models are listed in candidate order, each with the first code it fails.
 
 | Code | Removed because |
 |---|---|
 | `E_STATUS` | Blocked, or past `retire_after` |
-| `E_DATA_CLASS` | Request class exceeds `data_classes_allowed` |
-| `E_RESIDENCY` | Any serving Region falls outside the tenant's residency |
-| `E_CAPABILITY` | A required capability is missing |
+| `E_DATA_CLASS` | Request class is not in `data_classes_allowed` |
+| `E_RESIDENCY` | A residency zone of the model falls outside the tenant's residency |
+| `E_CAPABILITY` | A capability in the rule's `capabilities_required` is missing |
 | `E_CONTEXT` | Estimated tokens exceed `context_window` |
 | `E_COST_CEILING` | Worst-case cost exceeds `max_cost_per_request` |
 | `E_QUALITY_FLOOR` | Below `min_quality_tier` |
@@ -634,7 +636,7 @@ Hard filters apply in this order.
 | No eligible model | 422 | No | No |
 | Budget exhausted | 402 | No | No |
 | Rate limited | 429 | Yes | Yes |
-| Undeclared attribute or bad header | 400 | No | No |
+| Entitlement violation (`E_ENTITLEMENT`), undeclared attribute (`E_UNDECLARED_ATTRIBUTE`) or bad header (`E_BAD_HEADER`) | 400 | No | No |
 | All eligible providers unavailable | 503 | Yes | Yes |
 | Evidence buffer full or decision write failed | 503 | Yes | Yes |
 | Router deadline exceeded | 504 | Yes | No |

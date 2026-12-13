@@ -1,0 +1,51 @@
+name: Lint was wrong
+description: router lint flagged something that is fine, or missed something that isn't.
+title: "[lint] "
+labels: ["lint", "developer-experience"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A lint rule that fires on a correct policy teaches people to ignore lint, so false positives are treated as defects. Lint false-positive reports are a developer experience measure (framework section 10.4). Use synthetic names and remove anything real.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What went wrong
+      options:
+        - It flagged a correct policy or catalog (false positive)
+        - It missed a real problem (false negative)
+        - The message didn't say how to fix it
+    validations:
+      required: true
+  - type: input
+    id: rule
+    attributes:
+      label: Lint rule
+      description: The rule ID, for example LINT-SHADOWED.
+  - type: textarea
+    id: config
+    attributes:
+      label: The smallest policy and catalog that show it
+      render: yaml
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: router lint output
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why lint is wrong
+      description: The framework section or reasoning that says the result should differ.
+    validations:
+      required: true

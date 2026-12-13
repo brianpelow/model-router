@@ -1,0 +1,42 @@
+name: Refused and I don't know why
+description: The router refused a request and the reason codes didn't explain it.
+title: "[refused] "
+labels: ["refusal", "developer-experience"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every refusal carries a decision ID, the matched rule, each eliminated model you are entitled to see with its reason code, and how each attribute was set (supplied, defaulted or capped). If those didn't tell you what to change, that is a gap in the router's errors or docs, and we want to hear about it. Remove secrets and real data before posting.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: response
+    attributes:
+      label: The refusal
+      description: The status and the full error body, including `decision_id`, `rule_id`, `eliminated` and `attributes`.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: headers
+    attributes:
+      label: Routing headers you sent
+      description: The `X-Route-*` headers and the body's `model` field. Leave out the API key.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: Which model or rule you expected, and why.
+    validations:
+      required: true
+  - type: textarea
+    id: explain
+    attributes:
+      label: router explain output (optional)
+      description: If you can run `router explain` against the same policy and catalog, paste its output.

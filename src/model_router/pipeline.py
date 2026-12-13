@@ -234,8 +234,11 @@ class Router:
             if len(window) >= tenant.fail_open_cap:
                 return None
             if control is not None:
-                # The control-plane cache bounds the age of these entries (ADR 0016).
+                # The control-plane cache bounds the age of these entries (ADR 0016). They
+                # add to the store's last entries and never replace them (ADR 0017, item 5).
                 blocked, disabled = control.blocked_models, control.disabled_tenants
+                if self._control is not None:
+                    blocked, disabled = blocked | self._control[0], disabled | self._control[1]
             elif self._control is None:
                 # This task never read the kill switch, and fail-open never applies to
                 # revocations (section 6.3, ADR 0015 item 6), so it fails closed.
@@ -562,13 +565,6 @@ class Router:
         for model in p.probes:
             self.breakers.release_probe(model)
         actual = sum(a.cost for a in attempts)
-        if p.reservation_id:
-            # If the expired-hold reconciler settled this hold while the call ran, settle
-            # charges only the difference and this outcome is the true-up (ADR 0013).
-            self.store.settle(p.reservation_id, actual)
-        elif not p.snapshot.fail_open or actual:
-            with contextlib.suppress(StateUnavailable):
-                self.store.charge(p.request.tenant, actual, p.now)
         pinned = None
         if not p.observe:
             rule = next(r for r in p.policy.rules if r.id == p.decision.rule_id)
@@ -583,8 +579,8 @@ class Router:
         )
         done = self.clock()
         result = None if served else ending
-        # The decision record exists; the completeness check finds a lost outcome.
-        with contextlib.suppress(SinkError):
+        recorded = True
+        try:
             self.log.write(
                 outcome_record(
                     p.decision_id,
@@ -599,6 +595,21 @@ class Router:
                     streamed=streamed,
                 )
             )
+        except SinkError:
+            recorded = False
+        if p.reservation_id and recorded:
+            # If the expired-hold reconciler settled this hold while the call ran, settle
+            # charges only the difference and this outcome is the true-up (ADR 0013).
+            self.store.settle(p.reservation_id, actual)
+        elif p.reservation_id:
+            # The outcome could not be recorded, for example because this task lost its
+            # buffer lease mid-call. The hold stays, so the reconciler on whichever task
+            # owns the chain now settles it in full and writes the synthesized outcome
+            # that makes the record complete (ADR 0017, item 7).
+            pass
+        elif not p.snapshot.fail_open or actual:
+            with contextlib.suppress(StateUnavailable):
+                self.store.charge(p.request.tenant, actual, p.now)
         if served:
             return Result(p.decision_id, p.decision, 200, served, tuple(attempts),
                           completion=completion)  # fmt: skip

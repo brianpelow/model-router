@@ -24,7 +24,7 @@ FORBIDDEN_IMPORTS = {
     "os", "sys", "subprocess", "shutil", "pathlib", "io", "tempfile", "glob",
     "yaml", "json", "jsonschema", "logging", "importlib", "builtins", "ctypes",
 }  # fmt: skip
-FORBIDDEN_LOCAL = {"cli", "adapters", "server", "evidence", "runtime"}
+FORBIDDEN_LOCAL = {"cli", "adapters", "server", "evidence", "runtime", "pipeline", "state", "sinks"}
 FORBIDDEN_CALLS = {"now", "utcnow", "today", "time", "monotonic", "open", "input", "print",
                    "__import__", "import_module", "exec", "eval", "compile"}  # fmt: skip
 
@@ -55,7 +55,7 @@ def violations(path: Path, allowed: frozenset[str] = frozenset()) -> list[str]:
             elif parts[:1] == ["model_router"]:
                 local = parts[1:2] if len(parts) > 1 else [a.name for a in node.names]
             for name in local:
-                if name in FORBIDDEN_LOCAL:
+                if name in FORBIDDEN_LOCAL - allowed:
                     found.append(f"{path.name}:{node.lineno} imports local {name}")
         elif isinstance(node, ast.Call):
             func = node.func
@@ -69,6 +69,14 @@ def violations(path: Path, allowed: frozenset[str] = frozenset()) -> list[str]:
 @pytest.mark.parametrize("name", PURE_MODULES)
 def test_pure_module_has_no_io(name):
     assert violations(SRC / name) == []
+
+
+@pytest.mark.requirement("P1")
+@pytest.mark.parametrize("name", ["evidence.py", "replay.py", "simulate.py", "cost_export.py"])
+def test_record_modules_have_no_io_beyond_encoding(name):
+    """Evidence, replay, simulate and export hash and encode JSON but read nothing."""
+    # evidence is pure, so the other record modules may build on it; the engine may not.
+    assert violations(SRC / name, frozenset({"json", "evidence"})) == []
 
 
 @pytest.mark.requirement("P1")

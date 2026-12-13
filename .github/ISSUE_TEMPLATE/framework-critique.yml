@@ -1,0 +1,29 @@
+name: Framework critique
+description: Something in the framework you wouldn't approve, or that is unclear or wrong.
+title: "[framework] "
+labels: ["framework"]
+body:
+  - type: input
+    id: section
+    attributes:
+      label: Section
+      description: The framework section or requirement this is about, for example 4.1 or P5.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What's wrong
+      description: The problem as you see it, and what would happen if it shipped as written.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you'd change
+      description: A concrete change to the text, if you have one.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence or sources
+      description: Standards, research, incidents or experience that support the point.

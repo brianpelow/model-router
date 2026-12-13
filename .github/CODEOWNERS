@@ -1,0 +1,7 @@
+# The maintainer owns everything until the project has more maintainers.
+* @brianpelow
+
+# Normative documents and contracts. Changes here need an ADR.
+/docs/framework.md @brianpelow
+/docs/adr/ @brianpelow
+/schema/ @brianpelow

@@ -1,0 +1,23 @@
+name: Feature request
+description: Propose something the framework doesn't cover yet.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Who has the problem and what it costs them today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Fit with the framework
+      description: Which principles or sections it touches. Features that change requirements need an ADR.

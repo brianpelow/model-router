@@ -1,0 +1,27 @@
+name: Walkthrough volunteer
+description: Try authoring a policy against the schemas before the engine exists (batch 1).
+title: "[walkthrough] "
+labels: ["walkthrough"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The batch 1 walkthrough tests whether someone outside the project can write a policy for their own case from the docs alone. What you find decides whether batch 2 starts. No real organization names or data, please.
+  - type: textarea
+    id: case
+    attributes:
+      label: Your case, in generic terms
+      description: The kinds of models, data classes and tasks you'd want to route.
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Your role
+      options:
+        - Application engineer
+        - Platform or infrastructure engineer
+        - Risk, compliance or audit
+        - Other
+    validations:
+      required: true

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Golden decision fixtures",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["defaults", "fixtures"],
+  "properties": {
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state"],
+      "properties": {"state": {"$ref": "#/$defs/state"}}
+    },
+    "fixtures": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/fixture"}}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"},
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clock": {"type": "string"},
+        "budget_remaining": {"type": "number", "minimum": 0},
+        "breakers_open": {"type": "array", "items": {"$ref": "#/$defs/id"}},
+        "session_pin": {"oneOf": [
+          {"type": "null"},
+          {"type": "object", "additionalProperties": false, "required": ["model", "last_used"],
+           "properties": {"model": {"$ref": "#/$defs/id"}, "last_used": {"type": "string"}}}
+        ]}
+      }
+    },
+    "attr": {
+      "type": "object", "additionalProperties": false, "required": ["value", "provenance"],
+      "properties": {"value": {"type": ["string", "integer"]},
+                     "provenance": {"enum": ["supplied", "defaulted", "capped"]}}
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "requirements", "request", "expect"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^GF-[0-9]{2,3}$"},
+        "title": {"type": "string", "minLength": 10},
+        "requirements": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string"}},
+        "request": {
+          "type": "object", "additionalProperties": false,
+          "required": ["tenant", "headers", "estimated_input_tokens"],
+          "properties": {
+            "tenant": {"$ref": "#/$defs/id"},
+            "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+            "model_hint": {"type": "string"},
+            "max_tokens": {"type": "integer", "minimum": 1},
+            "estimated_input_tokens": {"type": "integer", "minimum": 0}
+          }
+        },
+        "state": {"$ref": "#/$defs/state"},
+        "expect": {
+          "type": "object", "additionalProperties": false,
+          "required": ["rule_id", "eliminated", "ranked", "hold", "refusal"],
+          "properties": {
+            "rule_id": {"oneOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+            "attributes": {"type": "object", "additionalProperties": {"$ref": "#/$defs/attr"}},
+            "eliminated": {"type": "array", "items": {
+              "type": "object", "additionalProperties": false, "required": ["model", "code"],
+              "properties": {"model": {"$ref": "#/$defs/id"}, "code": {"type": "string", "pattern": "^E_[A-Z_]+$"}}}},
+            "ranked": {"type": "array", "items": {"$ref": "#/$defs/id"}},
+            "pin": {"enum": ["none", "honored", "broken", "expired"]},
+            "hint": {"enum": ["none", "applied", "eliminated", "ignored_unknown", "ignored_strategy", "overridden_by_pin"]},
+            "affinity_broken": {"type": "boolean"},
+            "delegated_selection": {"type": "boolean"},
+            "hold": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+            "refusal": {"oneOf": [{"type": "null"}, {
+              "type": "object", "additionalProperties": false, "required": ["status", "code"],
+              "properties": {"status": {"enum": [400, 402, 422, 429, 503, 504]}, "code": {"type": "string"}}}]}
+          }
+        },
+        "simulated_outcome": {
+          "type": "object", "additionalProperties": false,
+          "required": ["attempts", "provider_reported_model", "expect_pin_after"],
+          "properties": {
+            "attempts": {"type": "array", "minItems": 1, "items": {
+              "type": "object", "additionalProperties": false, "required": ["model", "outcome"],
+              "properties": {"model": {"$ref": "#/$defs/id"},
+                             "outcome": {"enum": ["ok", "timeout", "throttled", "server_error"]}}}},
+            "provider_reported_model": {"type": "string"},
+            "expect_pin_after": {"$ref": "#/$defs/id"}
+          }
+        }
+      }
+    }
+  }
+}

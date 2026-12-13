@@ -1,0 +1,700 @@
+# Golden decision fixtures, written from framework sections 4.1 to 4.4 and ADR 0010
+# before any engine code existed. The batch 2 engine must reproduce every expectation.
+#
+# Conventions (ADR 0010):
+#   - Token estimation is out of scope for these fixtures: each request states
+#     estimated_input_tokens directly.
+#   - Worst-case output tokens per model = min(request max_tokens or the policy default,
+#     the policy max_output_tokens, the model's max_output_tokens).
+#   - Worst-case cost = input_tokens x uncached input rate + worst-case output x output rate.
+#   - The hold = highest worst-case cost in the ranked set x the rule's max_attempts.
+#   - Unless a fixture overrides it, state is: clock 2026-12-13T12:00:00Z,
+#     budget_remaining 50.0, no breakers open, no session pin.
+#   - Money is USD. Comparisons in tests allow 1e-9.
+#   - An expect block that omits pin, hint, affinity_broken or delegated_selection means
+#     none, none, false and false.
+
+defaults:
+  state:
+    clock: "2026-12-13T12:00:00Z"
+    budget_remaining: 50.0
+    breakers_open: []
+    session_pin: null
+
+fixtures:
+
+  # ------------------------------------------------------------ filters and strategies
+
+  - id: GF-01
+    title: Missing data class defaults to the tenant's most restrictive class
+    requirements: [P8, ATTR-DEFAULT-CLASS, ATTR-DEFAULT-MAX-TOKENS, E_DATA_CLASS, E_COST_CEILING, STRAT-CHEAPEST, COST-WORST-CASE, HOLD-SIZE]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize}
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: summarize-cheap
+      attributes:
+        task_type: {value: summarize, provenance: supplied}
+        data_class: {value: confidential, provenance: defaulted}
+        max_tokens: {value: 4096, provenance: defaulted}
+      eliminated:
+        - {model: m-unevaluated, code: E_DATA_CLASS}
+        - {model: m-small, code: E_DATA_CLASS}
+        - {model: m-large, code: E_COST_CEILING}
+      ranked: [m-medium]
+      hold: 0.12888
+      refusal: null
+
+  - id: GF-02
+    title: Cheapest eligible ranks by worst-case cost, quality floor removes unevaluated
+    requirements: [E_QUALITY_FLOOR, STRAT-CHEAPEST, TIER-QUALITY, COST-WORST-CASE, HOLD-SIZE, ALG-07]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: internal}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: summarize-cheap
+      attributes:
+        task_type: {value: summarize, provenance: supplied}
+        data_class: {value: internal, provenance: supplied}
+        max_tokens: {value: 1000, provenance: supplied}
+      eliminated:
+        - {model: m-unevaluated, code: E_QUALITY_FLOOR}
+      ranked: [m-small, m-medium, m-large]
+      hold: 0.18
+      refusal: null
+
+  - id: GF-03
+    title: Lowest latency ranks by tier, ties break on id, blocked, retired and wrong-residency models removed
+    requirements: [E_STATUS, E_RESIDENCY, STRAT-LATENCY, TIER-LATENCY, TIE-ID, ALG-06]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: chat, X-Route-Data-Class: public}
+      max_tokens: 500
+      estimated_input_tokens: 500
+    expect:
+      rule_id: chat-fast
+      eliminated:
+        - {model: m-eu, code: E_RESIDENCY}
+        - {model: m-blocked, code: E_STATUS}
+        - {model: m-retired, code: E_STATUS}
+      ranked: [m-small, m-medium, m-third]
+      hold: 0.027
+      refusal: null
+
+  - id: GF-04
+    title: A rule's required capability removes models that lack it
+    requirements: [E_CAPABILITY, STRAT-CHEAPEST]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: extract, X-Route-Data-Class: internal}
+      max_tokens: 1000
+      estimated_input_tokens: 2000
+    expect:
+      rule_id: extract-json
+      eliminated:
+        - {model: m-small, code: E_CAPABILITY}
+      ranked: [m-medium, m-large]
+      hold: 0.21
+      refusal: null
+
+  - id: GF-05
+    title: Context check uses input plus worst-case output, and filters run in fixed order
+    requirements: [E_CONTEXT, E_CAPABILITY, FILTER-ORDER, COST-WORST-CASE]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: extract, X-Route-Data-Class: internal}
+      max_tokens: 4096
+      estimated_input_tokens: 125000
+    expect:
+      rule_id: extract-json
+      eliminated:
+        - {model: m-small, code: E_CAPABILITY}
+        - {model: m-medium, code: E_CONTEXT}
+      ranked: [m-large]
+      hold: 4.3644
+      refusal: null
+
+  - id: GF-06
+    title: An open breaker in the snapshot removes the model
+    requirements: [E_CIRCUIT_OPEN, P1]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: internal}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {breakers_open: [m-small]}
+    expect:
+      rule_id: summarize-cheap
+      eliminated:
+        - {model: m-unevaluated, code: E_QUALITY_FLOOR}
+        - {model: m-small, code: E_CIRCUIT_OPEN}
+      ranked: [m-medium, m-large]
+      hold: 0.18
+      refusal: null
+
+  - id: GF-07
+    title: Step 6 budget check removes candidates whose worst case exceeds the balance
+    requirements: [E_BUDGET, ALG-06, HOLD-SIZE]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: internal}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {budget_remaining: 0.05}
+    expect:
+      rule_id: summarize-cheap
+      eliminated:
+        - {model: m-unevaluated, code: E_QUALITY_FLOOR}
+        - {model: m-large, code: E_BUDGET}
+      ranked: [m-small, m-medium]
+      hold: 0.036
+      refusal: null
+
+  - id: GF-08
+    title: Step 9 reservation refuses when the hold exceeds the balance, even though each candidate fits
+    requirements: [E_BUDGET, ALG-09, HOLD-SIZE, ERR-402]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: internal}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {budget_remaining: 0.03}
+    expect:
+      rule_id: summarize-cheap
+      eliminated:
+        - {model: m-unevaluated, code: E_QUALITY_FLOOR}
+        - {model: m-large, code: E_BUDGET}
+      ranked: [m-small, m-medium]
+      hold: null
+      refusal: {status: 402, code: E_BUDGET}
+
+  - id: GF-09
+    title: No model passes the policy filters, so the request is refused with 422
+    requirements: [ERR-422, REFUSAL-STATUS, E_DATA_CLASS, E_COST_CEILING, ALG-08]
+    request:
+      tenant: t-restricted
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: restricted}
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: summarize-cheap
+      attributes:
+        data_class: {value: restricted, provenance: supplied}
+        max_tokens: {value: 4096, provenance: defaulted}
+      eliminated:
+        - {model: m-unevaluated, code: E_DATA_CLASS}
+        - {model: m-small, code: E_DATA_CLASS}
+        - {model: m-medium, code: E_DATA_CLASS}
+        - {model: m-large, code: E_COST_CEILING}
+      ranked: []
+      hold: null
+      refusal: {status: 422, code: E_NO_ELIGIBLE}
+
+  - id: GF-10
+    title: Every policy survivor fails only on budget, so the request is refused with 402
+    requirements: [ERR-402, REFUSAL-STATUS, E_BUDGET]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: internal}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {budget_remaining: 0.001}
+    expect:
+      rule_id: summarize-cheap
+      eliminated:
+        - {model: m-unevaluated, code: E_QUALITY_FLOOR}
+        - {model: m-small, code: E_BUDGET}
+        - {model: m-medium, code: E_BUDGET}
+        - {model: m-large, code: E_BUDGET}
+      ranked: []
+      hold: null
+      refusal: {status: 402, code: E_BUDGET}
+
+  - id: GF-11
+    title: Every policy survivor has an open breaker, so the request is refused with a retryable 503
+    requirements: [ERR-503-UNAVAILABLE, REFUSAL-STATUS, E_CIRCUIT_OPEN, P3]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: chat, X-Route-Data-Class: public}
+      max_tokens: 500
+      estimated_input_tokens: 500
+    state: {breakers_open: [m-small, m-medium, m-third]}
+    expect:
+      rule_id: chat-fast
+      eliminated:
+        - {model: m-third, code: E_CIRCUIT_OPEN}
+        - {model: m-small, code: E_CIRCUIT_OPEN}
+        - {model: m-medium, code: E_CIRCUIT_OPEN}
+        - {model: m-eu, code: E_RESIDENCY}
+        - {model: m-blocked, code: E_STATUS}
+        - {model: m-retired, code: E_STATUS}
+      ranked: []
+      hold: null
+      refusal: {status: 503, code: E_ALL_UNAVAILABLE}
+
+  - id: GF-12
+    title: A data class above the tenant's entitlement is refused before any rule matches
+    requirements: [P8, ATTR-ENTITLEMENT, ERR-400]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: restricted}
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: null
+      eliminated: []
+      ranked: []
+      hold: null
+      refusal: {status: 400, code: E_ENTITLEMENT}
+
+  - id: GF-13
+    title: A task type outside the tenant's entitlement is refused before any rule matches
+    requirements: [P8, ATTR-ENTITLEMENT, ERR-400]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: classify, X-Route-Data-Class: internal}
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: null
+      eliminated: []
+      ranked: []
+      hold: null
+      refusal: {status: 400, code: E_ENTITLEMENT}
+
+  - id: GF-14
+    title: max_tokens above the policy limit is capped, and the cap drives worst-case cost
+    requirements: [ATTR-CAP-MAX-TOKENS, COST-WORST-CASE, E_COST_CEILING]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: internal}
+      max_tokens: 20000
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: summarize-cheap
+      attributes:
+        max_tokens: {value: 4096, provenance: capped}
+      eliminated:
+        - {model: m-unevaluated, code: E_QUALITY_FLOOR}
+        - {model: m-large, code: E_COST_CEILING}
+      ranked: [m-small, m-medium]
+      hold: 0.12888
+      refusal: null
+
+  - id: GF-15
+    title: An undeclared custom attribute is refused
+    requirements: [ATTR-UNDECLARED, ERR-400]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: internal, X-Route-Attr-priority: high}
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: null
+      eliminated: []
+      ranked: []
+      hold: null
+      refusal: {status: 400, code: E_UNDECLARED_ATTRIBUTE}
+
+  - id: GF-16
+    title: An attested attribute from a caller without an attester credential is refused
+    requirements: [ATTR-ATTESTED, ERR-400]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: internal, X-Route-Attr-complexity: high}
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: null
+      eliminated: []
+      ranked: []
+      hold: null
+      refusal: {status: 400, code: E_ENTITLEMENT}
+
+  - id: GF-17
+    title: Highest quality within cost ranks by quality tier, highest first
+    requirements: [STRAT-QUALITY, TIER-QUALITY, E_DATA_CLASS]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: review, X-Route-Data-Class: internal}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: review-quality
+      eliminated:
+        - {model: m-third, code: E_DATA_CLASS}
+      ranked: [m-large, m-medium]
+      hold: 0.18
+      refusal: null
+
+  - id: GF-18
+    title: A request no specific rule matches falls to the catch-all
+    requirements: [STRAT-ORDERED, ALG-04, LINT-CATCH-ALL]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: translate, X-Route-Data-Class: internal}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: catch-all
+      eliminated: []
+      ranked: [m-large]
+      hold: 0.09
+      refusal: null
+
+  # ------------------------------------------------------------ session pins
+
+  - id: GF-19
+    title: An eligible session pin ranks first under the ordered strategy
+    requirements: [PIN-HONORED, PIN-FIRST, STRAT-ORDERED]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: code, X-Route-Data-Class: internal, X-Route-Session: s1}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {session_pin: {model: m-medium, last_used: "2026-12-13T11:50:00Z"}}
+    expect:
+      rule_id: code-agent
+      eliminated: []
+      ranked: [m-medium, m-large]
+      pin: honored
+      hold: 0.18
+      refusal: null
+
+  - id: GF-20
+    title: A pinned model that becomes ineligible breaks affinity and never overrides a constraint
+    requirements: [PIN-BROKEN, E_CIRCUIT_OPEN, P2]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: code, X-Route-Data-Class: internal, X-Route-Session: s1}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state:
+      breakers_open: [m-medium]
+      session_pin: {model: m-medium, last_used: "2026-12-13T11:50:00Z"}
+    expect:
+      rule_id: code-agent
+      eliminated:
+        - {model: m-medium, code: E_CIRCUIT_OPEN}
+      ranked: [m-large]
+      pin: broken
+      affinity_broken: true
+      hold: 0.18
+      refusal: null
+
+  - id: GF-21
+    title: A pin idle longer than the session idle time has expired and is ignored
+    requirements: [PIN-EXPIRY]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: code, X-Route-Data-Class: internal, X-Route-Session: s1}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {session_pin: {model: m-medium, last_used: "2026-12-13T11:00:00Z"}}
+    expect:
+      rule_id: code-agent
+      eliminated: []
+      ranked: [m-large, m-medium]
+      pin: expired
+      hold: 0.18
+      refusal: null
+
+  - id: GF-22
+    title: An eligible pin outranks a conflicting model hint
+    requirements: [PIN-OVER-HINT, HINT-OVERRIDDEN]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: code, X-Route-Data-Class: internal, X-Route-Session: s1}
+      model_hint: m-large
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {session_pin: {model: m-medium, last_used: "2026-12-13T11:50:00Z"}}
+    expect:
+      rule_id: code-agent
+      eliminated: []
+      ranked: [m-medium, m-large]
+      pin: honored
+      hint: overridden_by_pin
+      hold: 0.18
+      refusal: null
+
+  - id: GF-27
+    title: A pin ranks first under the cheapest strategy, and the strategy orders the rest
+    requirements: [PIN-FIRST, STRAT-CHEAPEST]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: internal, X-Route-Session: s2}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {session_pin: {model: m-large, last_used: "2026-12-13T11:55:00Z"}}
+    expect:
+      rule_id: summarize-cheap
+      eliminated:
+        - {model: m-unevaluated, code: E_QUALITY_FLOOR}
+      ranked: [m-large, m-small, m-medium]
+      pin: honored
+      hold: 0.18
+      refusal: null
+
+  - id: GF-28
+    title: A pin ranks first under the lowest-latency strategy
+    requirements: [PIN-FIRST, STRAT-LATENCY]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: chat, X-Route-Data-Class: public, X-Route-Session: s5}
+      max_tokens: 500
+      estimated_input_tokens: 500
+    state: {session_pin: {model: m-third, last_used: "2026-12-13T11:55:00Z"}}
+    expect:
+      rule_id: chat-fast
+      eliminated:
+        - {model: m-eu, code: E_RESIDENCY}
+        - {model: m-blocked, code: E_STATUS}
+        - {model: m-retired, code: E_STATUS}
+      ranked: [m-third, m-small, m-medium]
+      pin: honored
+      hold: 0.027
+      refusal: null
+
+  - id: GF-29
+    title: A pin ranks first under the highest-quality strategy
+    requirements: [PIN-FIRST, STRAT-QUALITY]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: review, X-Route-Data-Class: internal, X-Route-Session: s6}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {session_pin: {model: m-medium, last_used: "2026-12-13T11:55:00Z"}}
+    expect:
+      rule_id: review-quality
+      eliminated:
+        - {model: m-third, code: E_DATA_CLASS}
+      ranked: [m-medium, m-large]
+      pin: honored
+      hold: 0.18
+      refusal: null
+
+  - id: GF-30
+    title: A prompt router target is delegated selection, and the pin is the router's catalog id
+    requirements: [PIN-PROMPT-ROUTER, PIN-SERVED-MODEL, DELEGATED-SELECTION]
+    request:
+      tenant: t-restricted
+      headers: {X-Route-Task: classify, X-Route-Data-Class: internal, X-Route-Session: s3}
+      max_tokens: 500
+      estimated_input_tokens: 500
+    expect:
+      rule_id: classify-delegated
+      eliminated: []
+      ranked: [pr-family]
+      delegated_selection: true
+      hold: 0.009
+      refusal: null
+    simulated_outcome:
+      attempts: [{model: pr-family, outcome: ok}]
+      provider_reported_model: example.family-small-v1
+      expect_pin_after: pr-family
+
+  - id: GF-31
+    title: An existing pin on a prompt router target is honored
+    requirements: [PIN-PROMPT-ROUTER, PIN-HONORED]
+    request:
+      tenant: t-restricted
+      headers: {X-Route-Task: classify, X-Route-Data-Class: internal, X-Route-Session: s3}
+      max_tokens: 500
+      estimated_input_tokens: 500
+    state: {session_pin: {model: pr-family, last_used: "2026-12-13T11:58:00Z"}}
+    expect:
+      rule_id: classify-delegated
+      eliminated: []
+      ranked: [pr-family]
+      pin: honored
+      delegated_selection: true
+      hold: 0.009
+      refusal: null
+
+  - id: GF-32
+    title: After a fallback on the first turn, the session pins the model that actually served
+    requirements: [PIN-SERVED-MODEL, P3]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: code, X-Route-Data-Class: internal, X-Route-Session: s4}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: code-agent
+      eliminated: []
+      ranked: [m-large, m-medium]
+      pin: none
+      hold: 0.18
+      refusal: null
+    simulated_outcome:
+      attempts: [{model: m-large, outcome: throttled}, {model: m-medium, outcome: ok}]
+      provider_reported_model: example.medium-v1
+      expect_pin_after: m-medium
+
+  # ------------------------------------------------------------ model hints
+
+  - id: GF-23
+    title: An eligible model hint is placed first under the ordered strategy when no pin applies
+    requirements: [HINT-APPLIED, STRAT-ORDERED]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: code, X-Route-Data-Class: internal}
+      model_hint: m-medium
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: code-agent
+      eliminated: []
+      ranked: [m-medium, m-large]
+      hint: applied
+      hold: 0.18
+      refusal: null
+
+  - id: GF-24
+    title: An unknown model hint is ignored and reported
+    requirements: [HINT-UNKNOWN]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: code, X-Route-Data-Class: internal}
+      model_hint: some-other-model
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: code-agent
+      eliminated: []
+      ranked: [m-large, m-medium]
+      hint: ignored_unknown
+      hold: 0.18
+      refusal: null
+
+  - id: GF-25
+    title: A hint naming an eliminated model does not readmit it
+    requirements: [HINT-ELIMINATED, P2]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: code, X-Route-Data-Class: internal}
+      model_hint: m-medium
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {breakers_open: [m-medium]}
+    expect:
+      rule_id: code-agent
+      eliminated:
+        - {model: m-medium, code: E_CIRCUIT_OPEN}
+      ranked: [m-large]
+      hint: eliminated
+      hold: 0.18
+      refusal: null
+
+  - id: GF-26
+    title: A hint has no effect under a non-ordered strategy
+    requirements: [HINT-STRATEGY, STRAT-CHEAPEST]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: internal}
+      model_hint: m-large
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: summarize-cheap
+      eliminated:
+        - {model: m-unevaluated, code: E_QUALITY_FLOOR}
+      ranked: [m-small, m-medium, m-large]
+      hint: ignored_strategy
+      hold: 0.18
+      refusal: null
+
+  # ------------------------------------------------------------ added after independent review
+
+  - id: GF-33
+    title: A missing class defaults to the tenant's own maximum, not the policy default
+    requirements: [P8, ATTR-DEFAULT-CLASS, ERR-422, REFUSAL-STATUS]
+    request:
+      tenant: t-restricted
+      headers: {X-Route-Task: summarize}
+      estimated_input_tokens: 1000
+    expect:
+      rule_id: summarize-cheap
+      attributes:
+        data_class: {value: restricted, provenance: defaulted}
+        max_tokens: {value: 4096, provenance: defaulted}
+      eliminated:
+        - {model: m-unevaluated, code: E_DATA_CLASS}
+        - {model: m-small, code: E_DATA_CLASS}
+        - {model: m-medium, code: E_DATA_CLASS}
+        - {model: m-large, code: E_COST_CEILING}
+      ranked: []
+      hold: null
+      refusal: {status: 422, code: E_NO_ELIGIBLE}
+
+  - id: GF-34
+    title: Survivors removed by a mix of open breakers and budget are refused with a retryable 503
+    requirements: [REFUSAL-STATUS, ERR-503-UNAVAILABLE, E_CIRCUIT_OPEN, E_BUDGET, FILTER-ORDER]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: summarize, X-Route-Data-Class: internal}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {breakers_open: [m-small], budget_remaining: 0.01}
+    expect:
+      rule_id: summarize-cheap
+      eliminated:
+        - {model: m-unevaluated, code: E_QUALITY_FLOOR}
+        - {model: m-small, code: E_CIRCUIT_OPEN}
+        - {model: m-medium, code: E_BUDGET}
+        - {model: m-large, code: E_BUDGET}
+      ranked: []
+      hold: null
+      refusal: {status: 503, code: E_ALL_UNAVAILABLE}
+
+  - id: GF-35
+    title: A pin to a model the matched rule does not list is never readmitted
+    requirements: [PIN-OUTSIDE-RULE, PIN-BROKEN, P2]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: code, X-Route-Data-Class: internal, X-Route-Session: s1}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {session_pin: {model: m-small, last_used: "2026-12-13T11:55:00Z"}}
+    expect:
+      rule_id: code-agent
+      eliminated: []
+      ranked: [m-large, m-medium]
+      pin: broken
+      affinity_broken: true
+      hold: 0.18
+      refusal: null
+
+  - id: GF-36
+    title: A rule with affinity none neither reads nor honors a session pin
+    requirements: [PIN-AFFINITY-NONE]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: extract, X-Route-Data-Class: internal, X-Route-Session: s7}
+      max_tokens: 1000
+      estimated_input_tokens: 2000
+    state: {session_pin: {model: m-large, last_used: "2026-12-13T11:55:00Z"}}
+    expect:
+      rule_id: extract-json
+      eliminated:
+        - {model: m-small, code: E_CAPABILITY}
+      ranked: [m-medium, m-large]
+      pin: none
+      hold: 0.21
+      refusal: null
+
+  - id: GF-37
+    title: A pin idle for exactly the session idle time is still honored
+    requirements: [PIN-EXPIRY, BOUNDARY-INCLUSIVE]
+    request:
+      tenant: t-app
+      headers: {X-Route-Task: code, X-Route-Data-Class: internal, X-Route-Session: s1}
+      max_tokens: 1000
+      estimated_input_tokens: 1000
+    state: {session_pin: {model: m-medium, last_used: "2026-12-13T11:30:00Z"}}
+    expect:
+      rule_id: code-agent
+      eliminated: []
+      ranked: [m-medium, m-large]
+      pin: honored
+      hold: 0.18
+      refusal: null

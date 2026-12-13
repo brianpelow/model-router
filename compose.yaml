@@ -1,0 +1,17 @@
+# Local gateway quickstart (framework section 13, batch 6). See README "Run the gateway".
+#   docker compose run --rm router router keys issue t-demo
+#   docker compose up -d
+services:
+  router:
+    build: .
+    image: model-router:local
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      MR_TELEMETRY: file:/app/.router/telemetry
+      # Scripted provider faults, to test your own fallback handling (section 10.4):
+      # MR_FAKE_SCRIPT: /app/examples/local/faults.yaml
+    volumes:
+      - router-data:/app/.router
+volumes:
+  router-data:

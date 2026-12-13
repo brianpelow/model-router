@@ -187,6 +187,7 @@ def create_app(
         # Provider calls get a real-time limit at the attempt timeout, whatever the
         # adapter's own transport does (ADR 0015, item 12).
         router.executor = ThreadPoolExecutor(max_workers=64, thread_name_prefix="dispatch")
+
     app = FastAPI(title="model-router", docs_url=None, redoc_url=None)
 
     @app.get("/healthz")
@@ -195,6 +196,8 @@ def create_app(
 
     @app.post("/v1/chat/completions")
     async def chat_completions(http: Request):
+        # Router-added latency is measured from here to the first dispatch (section 6.1).
+        received = router.timer()
         now = clock()
         auth = http.headers.get("authorization", "")
         key = auth[7:].strip() if auth.lower().startswith("bearer ") else None
@@ -225,6 +228,8 @@ def create_app(
             payload = parse_chat_completions(json.loads(raw))
         except (ValueError, BadRequest) as exc:
             return error_response(400, "E_BAD_REQUEST", detail={"reason": str(exc)[:200]})
+        # The caller's trace context, joined by the router and passed on to providers (3.4).
+        payload = replace(payload, traceparent=http.headers.get("traceparent"))
         headers = {}
         for name, value in http.headers.items():
             name = name.lower()
@@ -256,7 +261,7 @@ def create_app(
             return await run_in_threadpool(_dry_run, router, request, now)
         created = int(time.time())
         if payload.stream:
-            result = await run_in_threadpool(router.stream, request, payload)
+            result = await run_in_threadpool(router.stream, request, payload, received)
             if result.events is None:
                 return _refused(router, result)
             first = await run_in_threadpool(next, result.events, None)
@@ -275,7 +280,7 @@ def create_app(
                 media_type="text/event-stream",
                 headers=response_headers,
             )
-        result = await run_in_threadpool(router.handle, request, payload)
+        result = await run_in_threadpool(router.handle, request, payload, received)
         if result.status != 200:
             return _refused(router, result)
         return JSONResponse(

@@ -69,6 +69,9 @@ class ChatRequest:
     user: str | None = None
     seed: int | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    # W3C trace context. Set by the ingress from the caller's `traceparent` header, then
+    # replaced by the router's own before dispatch so providers join the trace (3.4).
+    traceparent: str | None = None
 
     def capabilities(self) -> frozenset[str]:
         """Capabilities the body's structure needs. Structure only, never content."""

@@ -205,6 +205,8 @@ class Attempt:
     provider_reported_model: str | None = None
     # False when the provider reported no usage and the attempt was charged its worst case.
     usage_reported: bool = True
+    # Monotonic time the attempt started. Telemetry only: never recorded or compared.
+    started: float | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass

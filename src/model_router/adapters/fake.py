@@ -38,6 +38,8 @@ class ScriptedAdapter:
     script: dict[str, list[Step]] = field(default_factory=dict)
     sleep: Callable[[float], None] = lambda s: None
     calls: list[str] = field(default_factory=list)
+    # The trace context each call carried, so tests can see propagation (section 3.4).
+    traceparents: list[str | None] = field(default_factory=list)
 
     def __post_init__(self):
         self._lock = threading.Lock()
@@ -52,6 +54,7 @@ class ScriptedAdapter:
             return steps[min(i, len(steps) - 1)]
 
     def complete(self, model: Model, request: ChatRequest, timeout_s: float) -> Completion:
+        self.traceparents.append(request.traceparent)
         step = self._next(model)
         if step.delay_s:
             self.sleep(step.delay_s)
@@ -68,6 +71,7 @@ class ScriptedAdapter:
     def stream(
         self, model: Model, request: ChatRequest, timeout_s: float
     ) -> Iterator[Delta | StreamEnd]:
+        self.traceparents.append(request.traceparent)
         step = self._next(model)
         if step.delay_s:
             self.sleep(step.delay_s)

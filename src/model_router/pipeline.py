@@ -39,6 +39,7 @@ from .model import Catalog, Fallback, Model, Policy, Request, Snapshot
 from .runtime import AVAILABILITY_FAILURES, Breakers, RetryBudget, backoff_s
 from .sinks import EvidenceLog, SinkError
 from .state import InMemoryStateStore, StateUnavailable
+from .telemetry import RequestTelemetry, TraceContext, context_for
 
 Dispatcher = Callable[[Model, Request], Attempt]
 HOLD_MARGIN = timedelta(seconds=60)
@@ -130,6 +131,10 @@ class _Prepared:
     currency: str
     observe: bool
     probes: set[str] = field(default_factory=set)
+    trace: TraceContext | None = None
+    received: float = 0.0
+    decision_record: dict | None = None
+    added_latency_s: float | None = None
 
 
 class Router:
@@ -155,6 +160,7 @@ class Router:
         alarm: Callable[[Alarm], None] = lambda a: None,
         executor: ThreadPoolExecutor | None = None,
         control_plane: ControlPlaneCache | None = None,
+        telemetry: Callable[[RequestTelemetry], None] | None = None,
     ):
         self._active = (policy, catalog, config)
         self.store, self.log = store, log
@@ -169,6 +175,9 @@ class Router:
         # The kill switch and revocations, read from the control-plane table with an age
         # limit (section 6.3). Without one, the store's own entries are used.
         self.control_plane = control_plane
+        # Receives what each request contributes to traces and metrics. Derived from the
+        # records, never read back, and a failure here never fails a request (ADR 0018).
+        self.telemetry = telemetry
         self.breakers = Breakers(policy.breaker)
         self.retries = RetryBudget()
         self._fail_open: dict[str, list[float]] = {}
@@ -184,8 +193,8 @@ class Router:
         return adapter
 
     def _record(self, decision, request, snapshot, decision_id, now, reservation, config=None,
-                **kw) -> dict:  # fmt: skip
-        trace_id, span_id = self.trace_ids()
+                trace: TraceContext | None = None, **kw) -> dict:  # fmt: skip
+        trace_id, span_id = (trace.trace_id, trace.span_id) if trace else self.trace_ids()
         return decision_record(
             decision,
             request,
@@ -199,13 +208,41 @@ class Router:
             **kw,
         )
 
-    def _refuse(self, decision, request, snapshot, decision_id, now, status, code, config, **kw):
+    def _refuse(self, decision, request, snapshot, decision_id, now, status, code, config,
+                trace=None, received=None, **kw):  # fmt: skip
         refused = replace(decision, hold=None, refusal=Refusal(status, code, code))
         with contextlib.suppress(SinkError):
-            self.log.write(
-                self._record(refused, request, snapshot, decision_id, now, None, config, **kw)
+            sealed = self.log.write(
+                self._record(
+                    refused, request, snapshot, decision_id, now, None, config, trace, **kw
+                )  # fmt: skip
             )
+            self._emit(trace, received, now, sealed, None, catalog=None)
         return refused
+
+    def _emit(self, trace, received, now, decision_rec, outcome_rec, catalog, attempts=(),
+              added=None) -> None:  # fmt: skip
+        """Hand one request's telemetry to the exporter. Never raises (ADR 0018)."""
+        if self.telemetry is None or trace is None or decision_rec is None:
+            return
+        with contextlib.suppress(Exception):
+            catalog = catalog or self.catalog
+            providers = {m.id: (m.provider, m.provider_model_id) for m in catalog.models.values()}
+            offsets = [
+                max(0.0, (a.started - received)) if a.started is not None else 0.0 for a in attempts
+            ]
+            self.telemetry(
+                RequestTelemetry(
+                    context=trace,
+                    started_at=now,
+                    decision=decision_rec,
+                    outcome=outcome_rec,
+                    providers=providers,
+                    attempt_offsets_s=offsets,
+                    duration_s=max(0.0, self.timer() - received),
+                    added_latency_s=added,
+                )
+            )
 
     def _snapshot(
         self,
@@ -283,9 +320,13 @@ class Router:
     def config(self) -> ConfigRef:
         return self._active[2]
 
-    def _prepare(self, request: Request, payload) -> _Prepared | Result:
+    def _prepare(self, request: Request, payload, received: float | None = None):
         policy, catalog, config = self._active
+        received = self.timer() if received is None else received
         now = self.clock()
+        # Join the caller's trace if it sent one (section 3.4). The router's span becomes
+        # the parent of every provider call.
+        trace = context_for(getattr(payload, "traceparent", None), self.trace_ids())
         session = next(
             (v for k, v in request.headers.items() if k.lower() == "x-route-session"), None
         )
@@ -346,9 +387,12 @@ class Router:
         if decision.refusal is not None and (not observe or entitlement_refusal):
             # A refusal sends nothing out, so P5 holds even if its record is lost.
             with contextlib.suppress(SinkError):
-                self.log.write(
-                    self._record(decision, request, snapshot, decision_id, now, None, config)
+                sealed = self.log.write(
+                    self._record(
+                        decision, request, snapshot, decision_id, now, None, config, trace
+                    )  # fmt: skip
                 )
+                self._emit(trace, received, now, sealed, None, catalog)
             return done(
                 Result(decision_id, decision, decision.refusal.status, refusal=decision.refusal)
             )
@@ -362,7 +406,7 @@ class Router:
         if wait is not None:
             refused = self._refuse(
                 decision, request, snapshot, decision_id, now, 429, "E_RATE_LIMITED",
-                config, rate_limited=True, observe_dispatch=None,
+                config, trace, received, rate_limited=True, observe_dispatch=None,
             )  # fmt: skip
             return done(Result(decision_id, refused, 429, refusal=refused.refusal,
                                retry_after_s=wait))  # fmt: skip
@@ -371,7 +415,11 @@ class Router:
         if isinstance(payload, ChatRequest):
             # The provider gets the decided max_tokens, capped or defaulted, so spend can
             # never pass the worst case the hold was sized on (ADR 0015, item 1).
-            payload = replace(payload, max_tokens=decision.attributes["max_tokens"][0])
+            payload = replace(
+                payload,
+                max_tokens=decision.attributes["max_tokens"][0],
+                traceparent=trace.outgoing(),
+            )
         first = catalog.models[order[0]]
         currency = first.price.currency
         fallback = policy.fallback_for(decision.rule_id)
@@ -397,7 +445,7 @@ class Router:
             if not reserved:
                 refused = self._refuse(
                     decision, request, snapshot, decision_id, now, 402, "E_BUDGET",
-                    config, reservation_conflict=True,
+                    config, trace, received, reservation_conflict=True,
                 )  # fmt: skip
                 return done(Result(decision_id, refused, 402, refusal=refused.refusal))
             hold = decision.hold
@@ -405,7 +453,7 @@ class Router:
 
         # Step 10: the decision record must be durable before anything is dispatched (P5).
         try:
-            self.log.write(
+            sealed = self.log.write(
                 self._record(
                     decision,
                     request,
@@ -414,6 +462,7 @@ class Router:
                     now,
                     reservation,
                     config,
+                    trace,
                     observe_dispatch=observe_model,
                 )
             )
@@ -426,7 +475,7 @@ class Router:
         return _Prepared(
             policy, catalog, config, request, payload if payload is not None else request,
             decision, decision_id, snapshot, now, session, order, fallback, reservation_id, hold,
-            currency, observe, probes,
+            currency, observe, probes, trace, received, sealed,
         )  # fmt: skip
 
     # ------------------------------------------------------------------ step 11
@@ -484,7 +533,7 @@ class Router:
         tokens_in, tokens_out, reported = self._usage(p, model, usage)
         return Attempt(
             model.id, outcome, int((self.timer() - started) * 1000), tokens_in, tokens_out,
-            attempt_cost(model, tokens_in, tokens_out), reported_model, reported,
+            attempt_cost(model, tokens_in, tokens_out), reported_model, reported, started,
         )  # fmt: skip
 
     def _failed(self, p, attempts, model: Model, error: ProviderError, started: float) -> None:
@@ -514,6 +563,9 @@ class Router:
                 ending = (504, "E_DEADLINE")
                 break
             started = self.timer()
+            if index == 0:
+                # Router-added latency ends at the first dispatch (section 6.1).
+                p.added_latency_s = started - p.received
             try:
                 try:
                     adapter = self._adapter(model)
@@ -580,8 +632,9 @@ class Router:
         done = self.clock()
         result = None if served else ending
         recorded = True
+        sealed = None
         try:
-            self.log.write(
+            sealed = self.log.write(
                 outcome_record(
                     p.decision_id,
                     done.isoformat().replace("+00:00", "Z"),
@@ -597,6 +650,8 @@ class Router:
             )
         except SinkError:
             recorded = False
+        self._emit(p.trace, p.received, p.now, p.decision_record, sealed, p.catalog, attempts,
+                   p.added_latency_s)  # fmt: skip
         if p.reservation_id and recorded:
             # If the expired-hold reconciler settled this hold while the call ran, settle
             # charges only the difference and this outcome is the true-up (ADR 0013).
@@ -623,20 +678,22 @@ class Router:
 
     # ------------------------------------------------------------------ entry points
 
-    def handle(self, request: Request, payload=None) -> Result:
-        prepared = self._prepare(request, payload)
+    def handle(self, request: Request, payload=None, received: float | None = None) -> Result:
+        """Route one request. `received` is the timer reading when the ingress got it, so
+        router-added latency covers authentication and parsing too (section 6.1)."""
+        prepared = self._prepare(request, payload, received)
         if isinstance(prepared, Result):
             return prepared
         return self._run(prepared)
 
-    def stream(self, request: Request, payload) -> Result:
+    def stream(self, request: Request, payload, received: float | None = None) -> Result:
         """Decide and record now; dispatch as the returned events are consumed.
 
         Before the first token a failure falls back to the next ranked model, as in
         `handle`. After it, the stream ends with a StreamFailure and nothing is retried
         (section 6.3).
         """
-        prepared = self._prepare(request, payload)
+        prepared = self._prepare(request, payload, received)
         if isinstance(prepared, Result):
             return prepared
         return Result(prepared.decision_id, prepared.decision, 200,
@@ -665,6 +722,8 @@ class Router:
                     ending = (504, "E_DEADLINE")
                     break
                 started = self.timer()
+                if index == 0:
+                    p.added_latency_s = started - p.received
                 ttft = min(timeout, p.fallback.ttft_timeout_ms / 1000)
                 try:
                     try:

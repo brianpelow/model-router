@@ -74,6 +74,12 @@ def to_body(model: Model, request: ChatRequest, stream: bool) -> dict[str, Any]:
     return body
 
 
+def _trace_headers(request: ChatRequest) -> dict[str, str]:
+    """The router's trace context for the provider (section 3.4). Never the caller's
+    credentials or any other caller header (section 7.1)."""
+    return {"traceparent": request.traceparent} if request.traceparent else {}
+
+
 def _usage(raw) -> Usage | None:
     if not isinstance(raw, dict) or "completion_tokens" not in raw:
         return None
@@ -97,7 +103,10 @@ class OpenAICompatibleAdapter:
     def complete(self, model: Model, request: ChatRequest, timeout_s: float) -> Completion:
         try:
             response = self._client.post(
-                "/chat/completions", json=to_body(model, request, False), timeout=timeout_s
+                "/chat/completions",
+                json=to_body(model, request, False),
+                headers=_trace_headers(request),
+                timeout=timeout_s,
             )
         except httpx.TimeoutException as exc:
             raise ProviderError("timeout", str(exc)) from exc
@@ -125,7 +134,11 @@ class OpenAICompatibleAdapter:
         body = to_body(model, request, True)
         try:
             with self._client.stream(
-                "POST", "/chat/completions", json=body, timeout=timeout_s
+                "POST",
+                "/chat/completions",
+                json=body,
+                headers=_trace_headers(request),
+                timeout=timeout_s,
             ) as response:
                 if response.status_code != 200:
                     response.read()

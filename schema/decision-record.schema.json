@@ -91,6 +91,66 @@
         "commit"
       ]
     },
+    "request": {
+      "type": "object",
+      "properties": {
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "estimated_input_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_tokens": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model_hint": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attester": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "headers",
+        "estimated_input_tokens",
+        "max_tokens",
+        "model_hint",
+        "attester"
+      ],
+      "description": "The routing inputs, never content. Enough to replay the decision."
+    },
+    "downgraded": {
+      "type": "boolean"
+    },
     "state_snapshot": {
       "type": "object",
       "properties": {
@@ -109,6 +169,47 @@
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
           },
           "uniqueItems": true
+        },
+        "blocked_models": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "uniqueItems": true
+        },
+        "disabled_tenants": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "uniqueItems": true
+        },
+        "downgrade": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "rule_id": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+                },
+                "overage_remaining": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "rule_id",
+                "overage_remaining"
+              ]
+            }
+          ]
         },
         "session_pin": {
           "oneOf": [
@@ -326,6 +427,7 @@
     "pin",
     "hint",
     "refusal",
+    "request",
     "trace_id",
     "span_id",
     "writer_id",

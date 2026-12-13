@@ -10,7 +10,7 @@ contract in tests/test_import_contract.py enforces that.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from . import meter
 from .model import Catalog, ConfigError, Model, Policy, Request, Rule, Snapshot
@@ -63,6 +63,7 @@ class Decision:
     worst_case: dict[str, float] = field(default_factory=dict)
     max_attempts: int = 1
     mode: str = "enforce"
+    downgraded: bool = False
 
     @property
     def dispatched(self) -> bool:
@@ -175,6 +176,7 @@ def _first_failure(
     max_tokens: int,
     snapshot: Snapshot,
     cost: float,
+    budget: float,
 ) -> str | None:
     """Step 6. The first filter the model fails, in Appendix B order, or None."""
     today = snapshot.utc_date
@@ -198,7 +200,7 @@ def _first_failure(
         return "E_QUALITY_FLOOR"
     if model.id in snapshot.breakers_open:
         return "E_CIRCUIT_OPEN"
-    if cost > snapshot.budget_remaining:
+    if cost > budget:
         return "E_BUDGET"
     return None
 
@@ -232,10 +234,6 @@ def decide(request: Request, policy: Policy, catalog: Catalog, snapshot: Snapsho
     if refused is not None:
         return _refuse(request, *refused)
     tenant = policy.tenants[request.tenant]
-    data_class = attributes["data_class"][0]
-    max_tokens = attributes["max_tokens"][0]
-    input_tokens = request.estimated_input_tokens
-
     rule = next(
         (
             r
@@ -246,6 +244,45 @@ def decide(request: Request, policy: Policy, catalog: Catalog, snapshot: Snapsho
     )
     if rule is None:
         return _refuse(request, 422, "E_NO_ELIGIBLE", "no rule matched", attributes)
+    decision = _decide_rule(
+        rule, request, policy, catalog, snapshot, attributes, custom, snapshot.budget_remaining
+    )
+    budget_refusal = decision.refusal is not None and decision.refusal.code == "E_BUDGET"
+    if budget_refusal and snapshot.downgrade is not None:
+        # Budget downgrade (section 3.2, ADR 0012): the exhausted tenant routes through the
+        # downgrade rule, spending from its overage allowance instead of its budget.
+        target = next((r for r in policy.rules if r.id == snapshot.downgrade.rule_id), None)
+        if target is None:
+            raise ConfigError(f"downgrade rule {snapshot.downgrade.rule_id!r} is not in the policy")
+        downgraded = _decide_rule(
+            target,
+            request,
+            policy,
+            catalog,
+            snapshot,
+            attributes,
+            custom,
+            snapshot.downgrade.overage_remaining,
+        )
+        return replace(downgraded, downgraded=True)
+    return decision
+
+
+def _decide_rule(
+    rule: Rule,
+    request: Request,
+    policy: Policy,
+    catalog: Catalog,
+    snapshot: Snapshot,
+    attributes,
+    custom,
+    budget: float,
+) -> Decision:
+    """Steps 5 to 9 for one rule, spending against the given budget."""
+    tenant = policy.tenants[request.tenant]
+    data_class = attributes["data_class"][0]
+    max_tokens = attributes["max_tokens"][0]
+    input_tokens = request.estimated_input_tokens
     if rule.max_latency_tier is not None:
         raise ConfigError(f"rule {rule.id}: max_latency_tier has no reason code (ADR 0011)")
     max_attempts = rule.max_attempts or policy.default_max_attempts
@@ -282,6 +319,7 @@ def decide(request: Request, policy: Policy, catalog: Catalog, snapshot: Snapsho
             max_tokens,
             snapshot,
             cost,
+            budget,
         )
         if code is None:
             survivors.append((_sort_key(rule, model, cost, position), model_id))
@@ -341,7 +379,7 @@ def decide(request: Request, policy: Policy, catalog: Catalog, snapshot: Snapsho
 
     delegated = catalog.models[ranked[0]].kind == "prompt_router"
     hold = max(worst[m] for m in ranked) * max_attempts
-    if hold > snapshot.budget_remaining:
+    if hold > budget:
         return Decision(
             **common,
             delegated_selection=delegated,

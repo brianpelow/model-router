@@ -2,6 +2,133 @@
 
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
-Status: design accepted, implementation starting. The requirements live in [`docs/framework.md`](docs/framework.md), and how they were reviewed is in [`docs/design/review-history.md`](docs/design/review-history.md). A full README follows with the first release.
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Status: building R1](https://img.shields.io/badge/status-building%20R1-orange.svg)](ROADMAP.md)
+[![Framework v1.0](https://img.shields.io/badge/framework-v1.0-informational.svg)](docs/framework.md)
 
-Licensed under Apache-2.0.
+`model-router` sits between your applications and the models they call. For every request it decides which model may serve it, which one should, and what that cost, and it writes a record anyone can replay to get the same answer.
+
+> **Status, December 2026.** The design was accepted after an independent review ([framework v1.0](docs/framework.md), [review history](docs/design/review-history.md)). Nothing is installable yet. Until R1 ships, everything under "Planned interface" below is the interface the framework specifies, not working software. The central claim is tested first: if decisions can't be replayed exactly, the build stops for a redesign. Maintained by [brianpelow](https://github.com/brianpelow), who owns the schemas, ADR approval and releases.
+>
+> **What helps most now:** read the framework and open an issue on anything you wouldn't approve, or volunteer for the batch 1 walkthrough (author a policy against the schemas before the engine exists). Watch the repo to get R1.
+
+## Today nobody can prove where a request went or what it cost
+
+Teams that call more than one model choose models in application code. Each team writes its own fallback, tracks spend its own way, and keeps no record of which model saw which data. When a risk reviewer asks whether restricted data ever reached an unapproved model, and whether spend stayed inside the approved limit, nobody can answer from evidence. As teams add models and cost standards start to expect spend broken out by model, that question gets harder to avoid.
+
+Learned routers, such as RouteLLM or Amazon Bedrock Intelligent Prompt Routing, predict which model will answer best for the price. That helps with cost, and it can't answer the reviewer, because a prediction can't be replayed or traced to a rule someone approved.
+
+## Policy decides, and the same inputs always give the same answer
+
+The decision is a pure function of the request's declared attributes, a reviewed policy, a model catalog and a snapshot of runtime state.
+
+```mermaid
+flowchart LR
+  A[Request] --> E1
+  subgraph E1[Eliminate]
+    B[Cap attributes at entitlements] --> C[Match first rule] --> D[Hard filters, one reason code each]
+  end
+  E1 --> R[Rank by strategy]
+  R --> F[Reserve budget and write decision record]
+  F --> S
+  subgraph S[Eligible set only]
+    H[Dispatch, fall back to the next ranked model]
+  end
+  S --> I[Settle cost and write outcome record]
+```
+
+Constraints remove models, a strategy ranks what's left, and fallback never leaves the eligible set. An outage is never a reason to send restricted data to a model that wasn't approved for it. If the router can't write its record, the request doesn't go out, and a refused request comes back with a reason code for every model that was ruled out.
+
+## Planned interface: one base URL, two headers, one replayable record
+
+Applications keep their OpenAI-compatible SDK and change two settings:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://router.internal/v1",
+    api_key=ROUTER_KEY,
+    default_headers={"X-Route-Task": "summarize", "X-Route-Data-Class": "internal"},
+    max_retries=1,  # the router already retries and falls back inside its deadline
+)
+```
+
+With no headers, a request gets the catch-all rule and the tenant's most restrictive data class. It works, and it may see fewer models.
+
+Each request produces a decision record before dispatch and an outcome record after it, linked by `decision_id`:
+
+```json
+{"decision_id": "6f1c...", "rule_id": "summarize-internal",
+ "eliminated": [{"model": "general-large", "code": "E_COST_CEILING"}],
+ "ranked": ["general-small"],
+ "policy_sha256": "9a4e...", "catalog_sha256": "c07b..."}
+
+{"decision_id": "6f1c...", "served_by": "general-small",
+ "cost": {"actual": 0.00041, "currency": "USD"}}
+```
+
+`router replay <decision_id>` reruns the decision from its record and confirms it matches. Refusals use the standard error envelope: 422 when no model is eligible, 402 when the budget is spent, each with the reason codes and whether each attribute was supplied, defaulted or capped.
+
+What the platform team writes behind it: a catalog entry that describes a model and what it may receive, and a rule that decides which models serve which work. The catalog entry shows every field the planned lint requires. The example is trimmed: `general-large` is defined the same way, and tenants and budgets are left out.
+
+```yaml
+# catalog.yaml (illustrative)
+- id: general-small
+  kind: model
+  provider: bedrock
+  provider_model_id: example.small-model-v1
+  regions: [us-east-1]
+  residency: [us]
+  context_window: 128000
+  max_output_tokens: 4096
+  capabilities: [streaming, tools]
+  data_classes_allowed: [public, internal]
+  quality_tier: unevaluated
+  latency_tier: 2
+  price: { input_per_mtok: 0.25, output_per_mtok: 1.25, currency: USD,
+           effective_date: 2026-12-01, source: provider pricing page }
+  status: active
+  owner: platform-team
+  risk_tier: low
+  approval_ref: EXAMPLE-0001
+  assessment_ref: EXAMPLE-VENDOR-01
+
+# policy.yaml (illustrative, one rule plus the required catch-all)
+rules:
+  - id: summarize-internal
+    match: { task_type: summarize, data_class: internal }
+    candidates: [general-small, general-large]
+    strategy: cheapest_eligible
+    constraints: { max_cost_per_request: 0.01 }
+  - id: catch-all
+    match: {}
+    candidates: [general-large]
+    strategy: ordered
+```
+
+## Gateways route requests. This proves why each one went where it did
+
+Open-source and managed AI gateways already proxy requests, switch providers and meter usage. `model-router` adds what they don't specify: a decision defined as a pure function, a per-request record of every eliminated model against a hashed, reviewed policy, and replay. The engine ships as a library with no network dependency, so a team already running a gateway can embed it behind that gateway rather than replacing it. Learned routers can be a target or a recorded signal, never the decider.
+
+## Built for three readers
+
+- **Application engineers** get fallback, cost visibility and an audit trail without writing any of it. In exchange they give up choosing models in code, and every call takes one extra hop (target under 25 ms added at p99) that fails closed rather than sending unrecorded traffic.
+- **Platform teams** decide which models serve which work through policy changes they can lint, test and simulate before they ship, and export per-model cost in the FOCUS 1.5 format ratified in December 2026.
+- **Risk owners and auditors**: first-line risk owners approve catalog entries, and auditors confirm from the records where restricted data went and that spend stayed within its limits.
+
+## Documentation
+
+| Document | What's in it |
+|---|---|
+| [Framework v1.0](docs/framework.md) | The full requirements: principles, schemas, the decision algorithm, the AWS reference deployment, reliability, security, governance, cost and the build plan |
+| [ROADMAP.md](ROADMAP.md) | Where the build stands, release gates and the conditions that stop the work |
+| [Review history](docs/design/review-history.md) | How the framework was reviewed before acceptance |
+
+## Contributing and security
+
+Critiques of the framework and volunteers for the batch 1 walkthrough are the most useful contributions right now, both through issues. Please report security issues privately through GitHub's security advisory form, not in public issues.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

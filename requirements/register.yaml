@@ -1,6 +1,6 @@
 schema_version: '1.0'
-framework: '1.5'
-note: Register for framework v1.5. Batch 1 checks that every ID a fixture or test cites exists here. From
+framework: '1.6'
+note: Register for framework v1.6. Batch 1 checks that every ID a fixture or test cites exists here. From
   batch 2, CI fails if an ID whose verified_in batch has shipped has no test.
 requirements:
 - id: P1

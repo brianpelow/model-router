@@ -1,0 +1,56 @@
+# Illustrative policy for the local gateway. Synthetic tenants and limits.
+# t-demo enforces. t-observe runs in observe mode, so its records show what enforcement
+# would have done while requests go to the model the caller named (framework 5.7).
+schema_version: "1.0"
+defaults:
+  data_classes: [public, internal, confidential]
+  default_data_class: confidential
+  max_output_tokens: 2048
+  max_request_bytes: 1048576
+  price_staleness_days: 30
+  evaluation_staleness_days: 180
+  session_idle_seconds: 1800
+  control_plane_cache_seconds: 60
+  egress_firewall: {mode: "on"}
+tenants:
+  - id: t-demo
+    entitlements:
+      task_types: [chat, summarize, code]
+      max_data_class: confidential
+      residency: [us]
+    budgets:
+      - {period: day, limit: 25, warn_at: 0.8, on_exhaust: reject}
+    rate_limits: {requests_per_minute: 60000, tokens_per_minute: 100000000}
+    mode: enforce
+    fail_mode: closed
+    content_capture: false
+  - id: t-observe
+    entitlements:
+      task_types: [chat, summarize, code]
+      max_data_class: confidential
+      residency: [us]
+    budgets:
+      - {period: day, limit: 25, warn_at: 0.8, on_exhaust: reject}
+    rate_limits: {requests_per_minute: 60000, tokens_per_minute: 100000000}
+    mode: observe
+    review_by: 2027-06-30
+    fail_mode: closed
+    content_capture: false
+rules:
+  - id: summarize-internal
+    match: {task_type: summarize, data_class: internal}
+    candidates: [fast-small, balanced-medium]
+    strategy: cheapest_eligible
+    constraints: {max_cost_per_request: 0.05}
+    fallback: {max_attempts: 2, retry_on: [timeout, throttled, server_error]}
+  - id: code
+    match: {task_type: code}
+    candidates: [balanced-medium, careful-large]
+    strategy: ordered
+    affinity: sticky_until_ineligible
+    fallback: {max_attempts: 2, retry_on: [timeout, throttled, server_error]}
+  - id: catch-all
+    match: {}
+    candidates: [balanced-medium, careful-large]
+    strategy: ordered
+    fallback: {max_attempts: 2, retry_on: [timeout, throttled, server_error]}

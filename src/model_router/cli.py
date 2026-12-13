@@ -1,4 +1,4 @@
-"""`router` command line: lint, diff, explain and test.
+"""`router` command line: configuration checks, evidence tools and the local gateway.
 
 This is the I/O layer. It reads files and the clock, then hands parsed data to the
 pure engine, meter and lint modules.
@@ -249,6 +249,101 @@ def cmd_export_cost(args) -> int:
     return 0
 
 
+def _decision_rows(records: list[dict], tenant: str | None) -> list[dict]:
+    outcomes = latest_outcomes(records)
+    rows = []
+    for r in records:
+        if r.get("record_type") != "decision" or (tenant and r.get("tenant") != tenant):
+            continue
+        o = outcomes.get(r["decision_id"], {})
+        refusal = r.get("refusal") or (o.get("result") or None)
+        rows.append(
+            {
+                "decision_id": r["decision_id"],
+                "timestamp": r["timestamp"],
+                "tenant": r["tenant"],
+                "mode": r["mode"],
+                "rule_id": r["rule_id"],
+                "served_by": o.get("served_by"),
+                "observe_dispatch": r.get("observe_dispatch"),
+                "status": (refusal or {}).get("status", 200 if o.get("served_by") else None),
+                "code": (refusal or {}).get("code"),
+                "cost": (o.get("cost") or {}).get("actual"),
+                "attributes": {k: v["provenance"] for k, v in r["attributes"].items()},
+            }
+        )
+    return rows
+
+
+def header_rates(rows: list[dict]) -> dict:
+    """Share of decisions where each attribute was supplied, defaulted or capped.
+
+    This is the number the R2 gate reads from observe-mode records (section 13.1): whether
+    callers set the task and data-class headers, or the router had to default them.
+    """
+    totals: dict[str, dict[str, int]] = {}
+    for row in rows:
+        for name, provenance in row["attributes"].items():
+            counts = totals.setdefault(name, {"supplied": 0, "defaulted": 0, "capped": 0})
+            counts[provenance] = counts.get(provenance, 0) + 1
+    rates = {}
+    for name, counts in sorted(totals.items()):
+        n = sum(counts.values())
+        rates[name] = {"n": n, **{k: round(v / n, 4) for k, v in counts.items()}}
+    return rates
+
+
+def cmd_records(args) -> int:
+    rows = _decision_rows(load_records(args.records), args.tenant)
+    if args.mode:
+        rows = [r for r in rows if r["mode"] == args.mode]
+    if args.summary:
+        codes: dict[str, int] = {}
+        for row in rows:
+            key = row["code"] or ("served" if row["served_by"] else "no outcome")
+            codes[key] = codes.get(key, 0) + 1
+        summary = {
+            "decisions": len(rows),
+            "spend": round(sum(r["cost"] or 0 for r in rows), 6),
+            "by_result": dict(sorted(codes.items())),
+            "attribute_provenance": header_rates(rows),
+        }
+        print(json.dumps(summary, indent=2))
+        return 0
+    if args.json:
+        for row in rows:
+            print(json.dumps(row, sort_keys=True))
+        return 0
+    for row in rows:
+        served = row["served_by"] or row["observe_dispatch"] or "-"
+        result = row["code"] or row["status"] or "-"
+        cost = f"{row['cost']:.6f}" if row["cost"] is not None else "-"
+        print(f"{row['timestamp']}  {row['decision_id']}  {row['tenant']:<12} "
+              f"{row['rule_id'] or '-':<20} {served:<20} {result!s:<16} {cost}")  # fmt: skip
+    print(f"{len(rows)} decision(s)")
+    return 0
+
+
+def cmd_keys_issue(args) -> int:
+    from .local import issue_key
+
+    key = issue_key(args.keys, args.kind, args.principal, args.days, datetime.now(UTC))
+    print(key)
+    print(f"Stored only its hash in {args.keys}. This is the only time the key is shown.",
+          file=sys.stderr)  # fmt: skip
+    return 0
+
+
+def cmd_serve(args) -> int:
+    try:
+        from .server import serve
+    except ImportError:
+        print("router serve needs the server extra: uv sync --extra server", file=sys.stderr)
+        return 2
+    serve(args.host, args.port, args.log_level)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="router", description="Deterministic model routing tools.")
     sub = p.add_subparsers(dest="command", required=True)
@@ -312,6 +407,29 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("records")
     sp.add_argument("--attribution", action="append", help="attribute name, repeatable")
     sp.set_defaults(func=cmd_export_cost)
+
+    sp = sub.add_parser("records", help="A tenant's own decisions, spend and header rates.")
+    sp.add_argument("records")
+    sp.add_argument("--tenant")
+    sp.add_argument("--mode", choices=["enforce", "observe"])
+    sp.add_argument("--summary", action="store_true", help="Counts, spend and header rates.")
+    sp.add_argument("--json", action="store_true", help="One JSON object per decision.")
+    sp.set_defaults(func=cmd_records)
+
+    sp = sub.add_parser("keys", help="Manage the local gateway's API keys.")
+    keys = sp.add_subparsers(dest="keys_command", required=True)
+    kp = keys.add_parser("issue", help="Issue a key. Prints it once and stores only its hash.")
+    kp.add_argument("--keys", default=".router/keys.yaml")
+    kp.add_argument("--kind", choices=["tenant", "attester"], default="tenant")
+    kp.add_argument("principal", help="Tenant id, or attester id with --kind attester.")
+    kp.add_argument("--days", type=int, default=90)
+    kp.set_defaults(func=cmd_keys_issue)
+
+    sp = sub.add_parser("serve", help="Run the local gateway (needs the server extra).")
+    sp.add_argument("--host", default="127.0.0.1")
+    sp.add_argument("--port", type=int, default=8080)
+    sp.add_argument("--log-level", default="info")
+    sp.set_defaults(func=cmd_serve)
     return p
 
 

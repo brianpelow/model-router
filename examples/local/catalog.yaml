@@ -1,0 +1,68 @@
+# Illustrative catalog for the local gateway. Synthetic identifiers, prices and
+# references. Every model uses the scripted fake provider, so the demo needs no
+# account and no key. See examples/local/README.md.
+schema_version: "1.0"
+models:
+  - id: fast-small
+    kind: model
+    provider: fake
+    provider_model_id: demo.fast-small-v1
+    regions: [local]
+    residency: [us]
+    context_window: 32000
+    max_output_tokens: 2048
+    capabilities: [streaming, tools, json_mode]
+    data_classes_allowed: [public, internal]
+    quality_tier: 2
+    quality_evidence: demo-eval-EXAMPLE-01
+    evaluated_on: 2026-12-01
+    latency_tier: 1
+    price: {input_per_mtok: 0.20, output_per_mtok: 0.80, currency: USD,
+            effective_date: 2026-12-01, source: illustrative demo price}
+    status: active
+    owner: demo-platform-team
+    risk_tier: low
+    approval_ref: DEMO-0001
+    assessment_ref: DEMO-VENDOR-01
+  - id: balanced-medium
+    kind: model
+    provider: fake
+    provider_model_id: demo.balanced-medium-v1
+    regions: [local]
+    residency: [us]
+    context_window: 128000
+    max_output_tokens: 4096
+    capabilities: [streaming, tools, json_mode]
+    data_classes_allowed: [public, internal, confidential]
+    quality_tier: 3
+    quality_evidence: demo-eval-EXAMPLE-02
+    evaluated_on: 2026-12-01
+    latency_tier: 2
+    price: {input_per_mtok: 1.00, output_per_mtok: 4.00, currency: USD,
+            effective_date: 2026-12-01, source: illustrative demo price}
+    status: active
+    owner: demo-platform-team
+    risk_tier: medium
+    approval_ref: DEMO-0002
+    assessment_ref: DEMO-VENDOR-01
+  - id: careful-large
+    kind: model
+    provider: fake
+    provider_model_id: demo.careful-large-v1
+    regions: [local]
+    residency: [us]
+    context_window: 200000
+    max_output_tokens: 8192
+    capabilities: [streaming, tools, json_mode, reasoning]
+    data_classes_allowed: [public, internal, confidential]
+    quality_tier: 4
+    quality_evidence: demo-eval-EXAMPLE-03
+    evaluated_on: 2026-12-01
+    latency_tier: 3
+    price: {input_per_mtok: 3.00, output_per_mtok: 15.00, currency: USD,
+            effective_date: 2026-12-01, source: illustrative demo price}
+    status: active
+    owner: demo-platform-team
+    risk_tier: medium
+    approval_ref: DEMO-0003
+    assessment_ref: DEMO-VENDOR-02

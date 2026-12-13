@@ -4,7 +4,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Status: R1 built, gate pending](https://img.shields.io/badge/status-R1%20built%2C%20gate%20pending-orange.svg)](ROADMAP.md)
-[![Framework v1.4](https://img.shields.io/badge/framework-v1.4-informational.svg)](docs/framework.md)
+[![Framework v1.5](https://img.shields.io/badge/framework-v1.5-informational.svg)](docs/framework.md)
 
 `model-router` sits between your applications and the models they call. For every request it decides which model may serve it, which one should, and what that cost, and it writes a record anyone can replay to get the same answer.
 

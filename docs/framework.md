@@ -2,7 +2,7 @@
 
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
-Status: Accepted. Version 1.3, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folded in ADR 0011, fourteen decisions made while building and reviewing the engine. Version 1.3 folded in ADR 0012, eight decisions made while building evidence, replay and budgets, and ADR 0013, fourteen decisions from their independent review. Version 1.4 folds in ADR 0014, fifteen decisions made while building the runtime, including six response codes and the documented runtime defaults, and ADR 0015, thirteen decisions from its independent review. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
+Status: Accepted. Version 1.3, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folded in ADR 0011, fourteen decisions made while building and reviewing the engine. Version 1.3 folded in ADR 0012, eight decisions made while building evidence, replay and budgets, and ADR 0013, fourteen decisions from their independent review. Version 1.4 folded in ADR 0014, fifteen decisions made while building the runtime, including six response codes and the documented runtime defaults, and ADR 0015, thirteen decisions from its independent review. Version 1.5 folds in ADR 0016, seven decisions made while building the durability path: the buffer, flusher, lease with fencing, manifests and control-plane cache. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
 
 ## Summary
 
@@ -647,8 +647,9 @@ Hard filters apply in this order. Eliminated models are listed in candidate orde
 | Provider rejected the request (`E_PROVIDER_REJECTED`) | 502 | No | No |
 | Provider reported a model outside the catalog (`E_MODEL_MISMATCH`) | 502 | No | No |
 | Stream failed after its first token (`E_STREAM_INTERRUPTED`), sent as the stream's last event | 502 | No | No |
+| Control-plane entries past their age limit (`E_CONTROL_PLANE_UNAVAILABLE`) | 503 | Yes | Yes |
 
-Every refusal body and every success carries `decision_id`, also returned as `X-Route-Decision-Id`. A refusal made before any decision exists (401, a malformed body, a lost state store) carries `decision_id: null`, because there is no decision to record. Refusal bodies also carry the matched rule, each elimination within the tenant's entitlement with its code, and each attribute with its provenance (`supplied`, `defaulted` or `capped`), so an engineer who omitted a header sees that it was defaulted.
+Every refusal body and every success carries `decision_id`, also returned as `X-Route-Decision-Id`. A refusal made before any decision exists (401, a malformed body, a lost state store, a stale control plane) carries `decision_id: null`, because there is no decision to record. Refusal bodies also carry the matched rule, each elimination within the tenant's entitlement with its code, and each attribute with its provenance (`supplied`, `defaulted` or `capped`), so an engineer who omitted a header sees that it was defaulted.
 
 ## Appendix C. Decision index
 

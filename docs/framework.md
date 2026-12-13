@@ -2,7 +2,7 @@
 
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
-Status: Accepted. Version 1.3, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folded in ADR 0011, fourteen decisions made while building and reviewing the engine. Version 1.3 folds in ADR 0012, eight decisions made while building evidence, replay and budgets. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
+Status: Accepted. Version 1.3, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folded in ADR 0011, fourteen decisions made while building and reviewing the engine. Version 1.3 folds in ADR 0012, eight decisions made while building evidence, replay and budgets, and ADR 0013, fourteen decisions from their independent review. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
 
 ## Summary
 
@@ -89,7 +89,7 @@ The catalog lists every model the router may call, with its provider identifier,
 
 The router never invents quality. `quality_tier` is set by the adopter from its own evaluations and must cite `quality_evidence`. Quality tier 5 is highest. A model with no evaluation is marked `unevaluated`, which ranks below tier 1 and fails any `min_quality_tier`. Latency tier 1 is fastest. Lint warns when `evaluated_on` is older than `evaluation_staleness_days` [D17]. This lets a first adopter start without an evaluation program while keeping the gap visible.
 
-Prices carry input, output, cache-read and cache-write rates, optional long-context bands, service tier and batch rate, plus `currency`, `effective_date` and `source`. One currency is used per deployment. Lint rejects a price in another currency unless a dated conversion table is supplied.
+Prices carry input, output, cache-read and cache-write rates, optional long-context bands, service tier and batch rate, plus `currency`, `effective_date` and `source`. One currency is used per deployment. A catalog with prices in more than one currency does not load.
 
 Entries that point at a Bedrock cross-Region inference profile list every destination Region, because the request may be served in any of them. Entries that point at a Bedrock prompt router list their member models. Their effective data class is the most restrictive across members, their price and context window are the worst case across members, and lint enforces both.
 
@@ -101,7 +101,7 @@ Data classes are declared once, in `defaults.data_classes`, ordered from least t
 
 Rules are evaluated in order, first match wins. A rule matches on task type, data class, tenant, a token-estimate range and declared custom attributes. It names ordered candidates, a strategy (`ordered`, `cheapest_eligible`, `lowest_latency_eligible`, `highest_quality_within_cost`), optional constraints (cost ceiling, quality floor, required capabilities; a latency ceiling is reserved until an ADR assigns it a reason code), session affinity and fallback settings. A policy must end with a catch-all rule, so no request falls through to undefined behavior.
 
-Budgets carry a period, a limit, a warning threshold and an exhaustion action. The action is `reject` or `downgrade` to a named rule with an `overage_limit`, after which the tenant is rejected, so spend after exhaustion is always capped. The binding budget is the one with the least remaining. When it is exhausted and set to downgrade, the request is decided again under the downgrade rule against the remaining overage, and the record marks it `downgraded`. A downgrade never relaxes any other constraint.
+Budgets carry a period, a limit, a warning threshold and an exhaustion action. The action is `reject` or `downgrade` to a named rule with an `overage_limit`, after which the tenant is rejected, so spend after exhaustion is always capped. The binding budget is the one with the least remaining. When it is exhausted and set to downgrade, the request is decided again under the downgrade rule against the remaining overage, and the record marks it `downgraded`. The matched rule's required capabilities and quality floor still apply, overage spend also counts against every other budget, and if the downgrade cannot serve the request the original budget refusal stands. A downgrade never relaxes any other constraint.
 
 Custom attributes are declared with their allowed values and a source. `caller` attributes come from any authenticated caller. `attested` attributes are accepted only from callers holding an attester credential, for example a classifier service. Neither kind can set data class or residency, which come only from the request's classification header capped by entitlements.
 

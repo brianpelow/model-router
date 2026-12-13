@@ -2,7 +2,7 @@
 
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
-Status: Accepted. Version 1.3, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folded in ADR 0011, fourteen decisions made while building and reviewing the engine. Version 1.3 folded in ADR 0012, eight decisions made while building evidence, replay and budgets, and ADR 0013, fourteen decisions from their independent review. Version 1.4 folds in ADR 0014, fifteen decisions made while building the runtime, including six response codes and the documented runtime defaults. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
+Status: Accepted. Version 1.3, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folded in ADR 0011, fourteen decisions made while building and reviewing the engine. Version 1.3 folded in ADR 0012, eight decisions made while building evidence, replay and budgets, and ADR 0013, fourteen decisions from their independent review. Version 1.4 folds in ADR 0014, fifteen decisions made while building the runtime, including six response codes and the documented runtime defaults, and ADR 0015, thirteen decisions from its independent review. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
 
 ## Summary
 

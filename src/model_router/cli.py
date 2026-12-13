@@ -23,6 +23,7 @@ from .lint import ERROR, classify_change, lint
 from .model import Catalog, Policy, Request, SessionPin, Snapshot, parse_instant
 from .replay import replay
 from .simulate import TokenFactors, block_provider, simulate
+from .telemetry import request_result
 
 
 class _NoDatesLoader(yaml.SafeLoader):
@@ -163,12 +164,20 @@ def cmd_test(args) -> int:
     return 1 if failures else 0
 
 
+class RecordFileError(ValueError):
+    """A line of an evidence file is not a JSON record. Names the file and the line."""
+
+
 def load_records(path: str | Path) -> list[dict]:
-    return [
-        json.loads(line)
-        for line in Path(path).read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    records = []
+    for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            records.append(json.loads(line))
+        except ValueError as exc:
+            raise RecordFileError(f"{path}:{number}: not a JSON record ({exc})") from exc
+    return records
 
 
 def cmd_verify(args) -> int:
@@ -255,8 +264,9 @@ def _decision_rows(records: list[dict], tenant: str | None) -> list[dict]:
     for r in records:
         if r.get("record_type") != "decision" or (tenant and r.get("tenant") != tenant):
             continue
-        o = outcomes.get(r["decision_id"], {})
-        refusal = r.get("refusal") or (o.get("result") or None)
+        o = outcomes.get(r["decision_id"])
+        status, code, would = request_result(r, o)
+        o = o or {}
         rows.append(
             {
                 "decision_id": r["decision_id"],
@@ -266,8 +276,9 @@ def _decision_rows(records: list[dict], tenant: str | None) -> list[dict]:
                 "rule_id": r["rule_id"],
                 "served_by": o.get("served_by"),
                 "observe_dispatch": r.get("observe_dispatch"),
-                "status": (refusal or {}).get("status", 200 if o.get("served_by") else None),
-                "code": (refusal or {}).get("code"),
+                "status": status,
+                "code": code,
+                "would_refuse": would,
                 "cost": (o.get("cost") or {}).get("actual"),
                 "attributes": {k: v["provenance"] for k, v in r["attributes"].items()},
             }
@@ -293,6 +304,13 @@ def header_rates(rows: list[dict]) -> dict:
     return rates
 
 
+def _count(values) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for v in values:
+        counts[v] = counts.get(v, 0) + 1
+    return dict(sorted(counts.items()))
+
+
 def cmd_records(args) -> int:
     rows = _decision_rows(load_records(args.records), args.tenant)
     if args.mode:
@@ -306,6 +324,8 @@ def cmd_records(args) -> int:
             "decisions": len(rows),
             "spend": round(sum(r["cost"] or 0 for r in rows), 6),
             "by_result": dict(sorted(codes.items())),
+            # Observe mode: what enforcement would have refused, by code (section 5.7).
+            "would_refuse": _count(r["would_refuse"] for r in rows if r["would_refuse"]),
             "attribute_provenance": header_rates(rows),
         }
         print(json.dumps(summary, indent=2))
@@ -435,7 +455,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except RecordFileError as exc:
+        print(f"router: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

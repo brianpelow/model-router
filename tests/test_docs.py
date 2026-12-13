@@ -96,7 +96,36 @@ def test_every_alarm_the_code_raises_is_indexed_with_a_runbook():
     assert found <= indexed, found - indexed
     for a in ALARMS["alarms"]:
         if a["name"] in found:
-            assert a["source"] == "code" and a["wired"] == "local"
+            assert a["source"] == "code" and a["wired"] in {"local", "batch 5"}
+
+
+@pytest.mark.requirement("OPS-RUNBOOKS")
+def test_an_alarm_marked_local_can_fire_in_the_local_gateway(tmp_path):
+    """The control-plane cache is the only raiser of control_plane_refresh_failed, and the
+    local gateway has none, so that alarm must not claim to fire locally."""
+    from model_router.local import build
+
+    env = {
+        "MR_POLICY": str(ROOT / "examples/local/policy.yaml"),
+        "MR_CATALOG": str(ROOT / "examples/local/catalog.yaml"),
+        "MR_KEYS": str(tmp_path / "k.yaml"),
+        "MR_EVIDENCE": str(tmp_path / "e.jsonl"),
+    }
+    local = build(env, alarm=lambda a: None)
+    try:
+        wired = {a["name"]: a["wired"] for a in ALARMS["alarms"]}
+        raised_by = {}
+        for path in (ROOT / "src" / "model_router").rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            for name in wired:
+                if f'"{name}"' in source:
+                    raised_by.setdefault(name, set()).add(path.name)
+        if local.router.control_plane is None:
+            for name, modules in raised_by.items():
+                if modules == {"control.py"}:
+                    assert wired[name] == "batch 5", name
+    finally:
+        local.close()
 
 
 @pytest.mark.requirement("OPS-RUNBOOKS")

@@ -54,6 +54,7 @@ ROUTER_SERVED_BY = "model_router.served_by"
 ROUTER_COST = "model_router.cost"
 ROUTER_ADDED_LATENCY_MS = "model_router.added_latency_ms"
 ROUTER_POLICY_SHA = "model_router.policy_sha256"
+ROUTER_WOULD_REFUSE = "model_router.observe.would_refuse"
 
 SERVICE_NAME = "service.name"
 SCOPE_NAME = "model_router"
@@ -138,6 +139,9 @@ class RequestTelemetry:
     providers: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Seconds from request receipt to each attempt's start, and to the end of the request.
     attempt_offsets_s: list[float] = field(default_factory=list)
+    # Whether the provider reported each attempt's usage. Unreported usage was charged at
+    # the worst case, which is a cost figure, not token usage, so it is not exported.
+    attempt_usage_reported: list[bool] = field(default_factory=list)
     duration_s: float = 0.0
     added_latency_s: float | None = None
 
@@ -167,12 +171,34 @@ def _span_id(base: str, index: int) -> str:
     return f"{n:016x}"
 
 
+def request_result(
+    decision: dict, outcome: dict | None
+) -> tuple[int | None, str | None, str | None]:
+    """(status, code, would-refuse code) as the caller saw it.
+
+    An observe-mode request that enforcement would have refused was still sent where the
+    caller named (P9), so its result is the outcome's, and the refusal it would have met is
+    reported separately. Treating it as a refusal would count served requests as failures.
+    """
+    o = outcome or {}
+    refusal = decision.get("refusal")
+    result = o.get("result")
+    would = None
+    if decision.get("mode") == "observe" and decision.get("observe_dispatch"):
+        would = (refusal or {}).get("code")
+        refusal = None
+    if refusal:
+        return refusal.get("status"), refusal.get("code"), would
+    if result:
+        return result.get("status"), result.get("code"), would
+    if o.get("served_by"):
+        return 200, None, would
+    return None, None, would
+
+
 def route_span(t: RequestTelemetry) -> dict:
     d, o = t.decision, t.outcome or {}
-    refusal = d.get("refusal")
-    result = o.get("result")
-    status_code = (refusal or {}).get("status") or (result or {}).get("status") or 200
-    code = (refusal or {}).get("code") or (result or {}).get("code")
+    status_code, code, would = request_result(d, t.outcome)
     attrs = {
         ROUTER_DECISION_ID: d.get("decision_id"),
         ROUTER_TENANT: d.get("tenant"),
@@ -181,6 +207,7 @@ def route_span(t: RequestTelemetry) -> dict:
         ROUTER_POLICY_SHA: d.get("policy_sha256"),
         ROUTER_STATUS: status_code,
         ROUTER_REFUSAL_CODE: code,
+        ROUTER_WOULD_REFUSE: would,
         ROUTER_SERVED_BY: o.get("served_by"),
         ROUTER_COST: (o.get("cost") or {}).get("actual"),
         ROUTER_ADDED_LATENCY_MS: (
@@ -210,6 +237,7 @@ def attempt_spans(t: RequestTelemetry) -> list[dict]:
     for i, a in enumerate(attempts):
         provider, provider_model = t.providers.get(a["model"], ("unknown", a["model"]))
         offset = t.attempt_offsets_s[i] if i < len(t.attempt_offsets_s) else 0.0
+        reported = _reported(t, i)
         ok = a["outcome"] == "ok"
         served = ok and (t.outcome or {}).get("served_by") == a["model"]
         attrs = {
@@ -220,8 +248,8 @@ def attempt_spans(t: RequestTelemetry) -> list[dict]:
             GEN_AI_RESPONSE_MODEL: (
                 (t.outcome or {}).get("provider_reported_model") if served else None
             ),
-            GEN_AI_USAGE_INPUT_TOKENS: a["usage"]["input_tokens"],
-            GEN_AI_USAGE_OUTPUT_TOKENS: a["usage"]["output_tokens"],
+            GEN_AI_USAGE_INPUT_TOKENS: a["usage"]["input_tokens"] if reported else None,
+            GEN_AI_USAGE_OUTPUT_TOKENS: a["usage"]["output_tokens"] if reported else None,
             ERROR_TYPE: None if ok else ATTEMPT_ERRORS.get(a["outcome"], "other"),
             ROUTER_CATALOG_MODEL: a["model"],
             ROUTER_ATTEMPT: i + 1,
@@ -244,12 +272,13 @@ def attempt_spans(t: RequestTelemetry) -> list[dict]:
     return spans
 
 
-def resource_spans(items: list[RequestTelemetry], service: str = "model-router") -> dict:
-    """An OTLP/JSON `ExportTraceServiceRequest` for a batch of requests."""
-    spans = []
-    for t in items:
-        spans.append(route_span(t))
-        spans.extend(attempt_spans(t))
+def spans_for(t: RequestTelemetry) -> list[dict]:
+    """The route span and one client span per attempt, for one request."""
+    return [route_span(t), *attempt_spans(t)]
+
+
+def wrap_spans(spans: list[dict], service: str = "model-router") -> dict:
+    """An OTLP/JSON `ExportTraceServiceRequest` holding the given spans."""
     return {
         "resourceSpans": [
             {
@@ -260,17 +289,35 @@ def resource_spans(items: list[RequestTelemetry], service: str = "model-router")
     }
 
 
+def resource_spans(items: list[RequestTelemetry], service: str = "model-router") -> dict:
+    """An OTLP/JSON `ExportTraceServiceRequest` for a batch of requests."""
+    return wrap_spans([s for t in items for s in spans_for(t)], service)
+
+
+def _reported(t: RequestTelemetry, i: int) -> bool:
+    flags = t.attempt_usage_reported
+    return flags[i] if i < len(flags) else True
+
+
 def metric_points(t: RequestTelemetry) -> list[tuple[str, float, dict]]:
-    """(instrument, value, attributes) for the GenAI client metrics and the router's SLI."""
+    """(instrument, value, attributes) for the GenAI client metrics and the router's SLI.
+
+    A failed attempt's duration carries `error.type`, which the conventions require when
+    the operation failed. Token usage is a point only when the provider reported it."""
     points = []
-    for a in (t.outcome or {}).get("attempts", []):
+    for i, a in enumerate((t.outcome or {}).get("attempts", [])):
         provider, provider_model = t.providers.get(a["model"], ("unknown", a["model"]))
         base = {
             GEN_AI_OPERATION_NAME: OPERATION_CHAT,
             GEN_AI_PROVIDER_NAME: PROVIDER_NAMES.get(provider, provider),
             GEN_AI_REQUEST_MODEL: provider_model,
         }
-        points.append((METRIC_OPERATION_DURATION, a["latency_ms"] / 1000, dict(base)))
+        duration = dict(base)
+        if a["outcome"] != "ok":
+            duration[ERROR_TYPE] = ATTEMPT_ERRORS.get(a["outcome"], "other")
+        points.append((METRIC_OPERATION_DURATION, a["latency_ms"] / 1000, duration))
+        if not _reported(t, i):
+            continue
         for kind, key in (("input", "input_tokens"), ("output", "output_tokens")):
             points.append((METRIC_TOKEN_USAGE, a["usage"][key], {**base, GEN_AI_TOKEN_TYPE: kind}))
     if t.added_latency_s is not None:

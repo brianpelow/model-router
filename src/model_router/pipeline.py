@@ -239,6 +239,7 @@ class Router:
                     outcome=outcome_rec,
                     providers=providers,
                     attempt_offsets_s=offsets,
+                    attempt_usage_reported=[a.usage_reported for a in attempts],
                     duration_s=max(0.0, self.timer() - received),
                     added_latency_s=added,
                 )

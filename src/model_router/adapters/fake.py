@@ -40,6 +40,9 @@ class ScriptedAdapter:
     calls: list[str] = field(default_factory=list)
     # The trace context each call carried, so tests can see propagation (section 3.4).
     traceparents: list[str | None] = field(default_factory=list)
+    # Keep `calls` and `traceparents`. Tests do; a long-running gateway does not, because
+    # the lists would grow with every request (ADR 0019).
+    record: bool = True
 
     def __post_init__(self):
         self._lock = threading.Lock()
@@ -47,14 +50,16 @@ class ScriptedAdapter:
 
     def _next(self, model: Model) -> Step:
         with self._lock:
-            self.calls.append(model.id)
+            if self.record:
+                self.calls.append(model.id)
             steps = self.script.get(model.id) or [Step()]
             i = self._position.get(model.id, 0)
             self._position[model.id] = i + 1
             return steps[min(i, len(steps) - 1)]
 
     def complete(self, model: Model, request: ChatRequest, timeout_s: float) -> Completion:
-        self.traceparents.append(request.traceparent)
+        if self.record:
+            self.traceparents.append(request.traceparent)
         step = self._next(model)
         if step.delay_s:
             self.sleep(step.delay_s)
@@ -71,7 +76,8 @@ class ScriptedAdapter:
     def stream(
         self, model: Model, request: ChatRequest, timeout_s: float
     ) -> Iterator[Delta | StreamEnd]:
-        self.traceparents.append(request.traceparent)
+        if self.record:
+            self.traceparents.append(request.traceparent)
         step = self._next(model)
         if step.delay_s:
             self.sleep(step.delay_s)

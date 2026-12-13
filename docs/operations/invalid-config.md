@@ -6,7 +6,7 @@ Alarms: config_rejected, config_hash_change_outside_deploy. See [alarms.yaml](al
 
 ## What the router is already doing
 
-A configuration that fails schema validation, lint errors or loading is rejected, the last known good stays active, and `config_rejected` fires with the first findings (6.3). Findings that only say time has passed (stale prices, an observe-mode review date) do not block a load (ADR 0014).
+A configuration that fails schema validation, lint errors or loading is rejected, the last known good stays active, and `config_rejected` fires with the first findings (6.3). Findings that only say time has passed (stale prices, an observe-mode review date) do not block a load (ADR 0014). The local gateway loads its configuration once at start, so there it has no last known good: it raises the alarm and does not start.
 
 ## Triage
 

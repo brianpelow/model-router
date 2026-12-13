@@ -86,6 +86,7 @@ def test_the_demo_configuration_lints_clean_on_the_day_it_was_priced(capsys):
 def test_a_restart_continues_the_chain_under_a_new_epoch(tmp_path, capsys):
     gw = Gateway(tmp_path)
     gw.post(SUMMARIZE)
+    gw.local.close()  # the first process stops and releases the evidence file
     again = build(gw.env, clock=lambda: NOW, alarm=lambda a: None, sleep=lambda s: None)
     client = TestClient(create_app(again.router, again.keys, lambda: NOW))
     h = {"Authorization": f"Bearer {gw.key}", **SUMMARIZE}

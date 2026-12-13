@@ -9,6 +9,7 @@ thread pool and never blocks the event loop. Batch 6 adds a runnable deployment.
 
 from __future__ import annotations
 
+import gc
 import json
 import time
 from collections.abc import Callable, Iterator
@@ -17,6 +18,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 
+import anyio
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -32,6 +34,12 @@ from .pipeline import Result, Router, StreamFailure, StreamStart
 from .state import StateUnavailable
 
 CONTRACT_VERSION = "1"
+# Requests the gateway serves at once. Each holds a worker thread for the whole provider
+# call, and a provider attempt runs on a second thread under its timeout, so both pools
+# are sized to this. It must exceed the request rate times the slowest expected provider
+# latency, or requests queue for a thread and that wait is router-added latency (ADR 0019).
+DEFAULT_MAX_CONCURRENCY = 1024
+GC_THRESHOLDS = (50_000, 50, 1_000)
 ATTESTER_HEADER = "x-attester-key"
 ERROR_TYPES = {
     400: "invalid_request_error",
@@ -184,11 +192,19 @@ def create_app(
     keys: KeyStore,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     on_shutdown: Callable[[], None] | None = None,
+    max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
 ) -> FastAPI:
     if router.executor is None:
         # Provider calls get a real-time limit at the attempt timeout, whatever the
         # adapter's own transport does (ADR 0015, item 12).
-        router.executor = ThreadPoolExecutor(max_workers=64, thread_name_prefix="dispatch")
+        router.executor = ThreadPoolExecutor(
+            max_workers=max_concurrency, thread_name_prefix="dispatch"
+        )
+    # The router's own worker pool, instead of the framework default of 40 threads.
+    limiter = anyio.CapacityLimiter(max_concurrency)
+
+    async def in_worker(fn, *args):
+        return await anyio.to_thread.run_sync(fn, *args, limiter=limiter)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -270,13 +286,13 @@ def create_app(
             payload.capabilities(),
         )
         if headers.get("x-route-dry-run", "").lower() in ("1", "true"):
-            return await run_in_threadpool(_dry_run, router, request, now)
+            return await in_worker(_dry_run, router, request, now)
         created = int(time.time())
         if payload.stream:
-            result = await run_in_threadpool(router.stream, request, payload, received)
+            result = await in_worker(router.stream, request, payload, received)
             if result.events is None:
                 return _refused(router, result)
-            first = await run_in_threadpool(next, result.events, None)
+            first = await in_worker(next, result.events, None)
             if isinstance(first, StreamFailure) or first is None:
                 status, code = (first.status, first.code) if first else (503, "E_ALL_UNAVAILABLE")
                 retry = 1.0 if status == 503 else None
@@ -288,11 +304,14 @@ def create_app(
                 "Cache-Control": "no-cache",
             }
             return StreamingResponse(
-                _stream_body(first, result.events, result.decision_id, created, payload),
+                _in_worker_iter(
+                    _stream_body(first, result.events, result.decision_id, created, payload),
+                    in_worker,
+                ),
                 media_type="text/event-stream",
                 headers=response_headers,
             )
-        result = await run_in_threadpool(router.handle, request, payload, received)
+        result = await in_worker(router.handle, request, payload, received)
         if result.status != 200:
             return _refused(router, result)
         return JSONResponse(
@@ -301,6 +320,20 @@ def create_app(
         )
 
     return app
+
+
+async def _in_worker_iter(events: Iterator[str], in_worker):
+    """Pull a blocking stream on the router's worker pool, so a stream never waits for
+    the framework's default pool. Closing it closes the underlying stream."""
+    done = object()
+    try:
+        while True:
+            chunk = await in_worker(next, events, done)
+            if chunk is done:
+                return
+            yield chunk
+    finally:
+        await in_worker(events.close)
 
 
 def _refused(router: Router, result: Result) -> Response:
@@ -348,17 +381,36 @@ def _dry_run(router: Router, request: RouteRequest, now: datetime) -> Response:
     return JSONResponse(body)
 
 
+def tune_gc() -> None:
+    """Keep collector pauses out of the latency tail (ADR 0019).
+
+    The router allocates many short-lived dicts per request, almost all freed by reference
+    counting. With CPython's default thresholds the cyclic collector runs constantly, and
+    its pauses stall whichever request holds the interpreter: in the batch 6 load test they
+    took p99 router-added latency from about 5 ms to 35 to 90 ms. Objects that live for the
+    whole process are frozen out of collection, and collections run less often.
+    """
+    gc.collect()
+    gc.freeze()
+    gc.set_threshold(*GC_THRESHOLDS)
+
+
 def app_from_env() -> FastAPI:
     """The runnable local gateway, configured from environment variables (batch 6).
 
-    `uvicorn --factory model_router.server:app_from_env` or `router serve`. Runs one
-    process: the local state store is in memory, so budgets and rate limits hold only
-    within it (ADR 0018). See `local.py` for the settings.
+    `router serve`, or `uvicorn --factory model_router.server:app_from_env` with one
+    worker. The state store is in memory, so budgets and rate limits hold only within the
+    process (ADR 0018), and the process holds a lock on its evidence file, so a second
+    worker or a second gateway on the same file refuses to start (ADR 0019). See
+    `local.py` for the settings.
     """
     from .local import build
 
     local = build()
-    app = create_app(local.router, local.keys, on_shutdown=local.close)
+    tune_gc()
+    concurrency = int(local.settings.get("MR_MAX_CONCURRENCY", DEFAULT_MAX_CONCURRENCY))
+    app = create_app(local.router, local.keys, on_shutdown=local.close,
+                     max_concurrency=concurrency)  # fmt: skip
     app.state.local = local
     return app
 

@@ -1,0 +1,16 @@
+# Architecture decision records
+
+Each ADR records one decision: its context, what was chosen, the alternatives and what the choice costs. A change to a requirement in the [framework](../framework.md) needs an ADR and a framework version bump.
+
+| ADR | Decision | Status |
+|---|---|---|
+| [0001](0001-record-the-framework-as-the-requirements-baseline.md) | Record framework v1.0 as the requirements baseline | Accepted |
+| [0002](0002-decide-routes-with-a-deterministic-policy.md) | Decide routes with a deterministic policy | Accepted |
+| [0003](0003-run-as-a-central-service-with-an-embeddable-library.md) | Run as a central service with an embeddable library | Accepted |
+| [0004](0004-build-a-reference-rather-than-extend-an-existing-gateway.md) | Build a reference rather than extend an existing gateway | Accepted |
+| [0005](0005-carry-routing-attributes-in-headers.md) | Carry routing attributes in headers | Accepted |
+| [0006](0006-put-ingress-protocols-behind-adapters.md) | Put ingress protocols behind adapters | Accepted |
+| [0007](0007-use-ecs-on-fargate-as-the-reference-runtime.md) | Use ECS on Fargate as the reference runtime | Accepted |
+| [0008](0008-use-dynamodb-for-state-with-a-read-only-control-plane.md) | Use DynamoDB for state with a read-only control plane | Accepted |
+| [0009](0009-commit-evidence-to-efs-and-anchor-it-in-s3-object-lock.md) | Commit evidence to EFS and anchor it in S3 Object Lock | Accepted |
+| [0010](0010-clarifications-found-while-writing-the-golden-fixtures.md) | Clarifications found while writing the golden fixtures | Accepted with framework v1.1 |

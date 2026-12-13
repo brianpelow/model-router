@@ -113,10 +113,14 @@ def test_p3_fallback_attempts_stay_inside_the_ranked_set(request, snapshot):
     d = decide(request, POLICY, CATALOG, snapshot)
     attempts = attempt_order(d)
     assert list(attempts) == list(d.ranked[: len(attempts)])
+    tenant = POLICY.tenants.get(request.tenant)
     for model_id in attempts:
         model = CATALOG.models[model_id]
         assert d.attributes["data_class"][0] in model.data_classes_allowed
         assert model_id not in snapshot.breakers_open
+        assert model.status != "blocked"
+        assert set(model.residency) <= tenant.residency
+        assert d.worst_case[model_id] <= snapshot.budget_remaining
 
 
 @pytest.mark.requirement("P8", "THR-CLASS-SPOOF", "ATTR-ENTITLEMENT")
@@ -168,12 +172,23 @@ def test_refusals_and_holds_follow_the_rules(request, snapshot):
         assert d.hold <= snapshot.budget_remaining
         return
     assert d.hold is None
-    if d.rule_id is None or d.ranked:
+    if d.rule_id is None:
+        assert d.refusal.status == 400
         return
-    runtime = [e.code for e in d.eliminated if e.code not in POLICY_CODES]
-    if not runtime:
-        assert (d.refusal.status, d.refusal.code) == (422, "E_NO_ELIGIBLE")
-    elif set(runtime) == {"E_BUDGET"}:
+    if d.ranked:
+        # Refused at reservation: the hold for this ranked set would exceed the balance.
+        hold = max(d.worst_case[m] for m in d.ranked) * d.max_attempts
         assert (d.refusal.status, d.refusal.code) == (402, "E_BUDGET")
+        assert hold > snapshot.budget_remaining
+        return
+    # Nothing survived. Check each status against its meaning, not against the code's logic.
+    status = (d.refusal.status, d.refusal.code)
+    if status == (422, "E_NO_ELIGIBLE"):
+        assert all(e.code in POLICY_CODES for e in d.eliminated)
+    elif status == (402, "E_BUDGET"):
+        assert any(e.code == "E_BUDGET" for e in d.eliminated)
+        assert not any(e.code == "E_CIRCUIT_OPEN" for e in d.eliminated)
+    elif status == (503, "E_ALL_UNAVAILABLE"):
+        assert any(e.code == "E_CIRCUIT_OPEN" for e in d.eliminated)
     else:
-        assert (d.refusal.status, d.refusal.code) == (503, "E_ALL_UNAVAILABLE")
+        pytest.fail(f"unexpected refusal {status}")

@@ -25,4 +25,5 @@ def worst_case_output(model: Model, max_tokens: int) -> int:
 def worst_case_cost(model: Model, input_tokens: int, max_tokens: int) -> float:
     """Input at the uncached rate plus worst-case output at the output rate, in currency units."""
     out = worst_case_output(model, max_tokens)
-    return (input_tokens * model.price.input_per_mtok + out * model.price.output_per_mtok) / 1e6
+    input_rate, output_rate = model.price.rates_for(input_tokens)
+    return (input_tokens * input_rate + out * output_rate) / 1e6

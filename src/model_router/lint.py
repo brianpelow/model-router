@@ -40,11 +40,31 @@ def _as_date(value) -> date:
     return value if isinstance(value, date) else date.fromisoformat(str(value))
 
 
+def _range_covers(outer: dict, inner: dict | None) -> bool:
+    lo, hi = outer.get("min"), outer.get("max")
+    ilo, ihi = (inner or {}).get("min"), (inner or {}).get("max")
+    lo_ok = lo is None or lo <= 0 or (ilo is not None and lo <= ilo)
+    hi_ok = hi is None or (ihi is not None and ihi <= hi)
+    return lo_ok and hi_ok
+
+
 def _shadows(earlier: dict, later: dict) -> bool:
-    """An earlier rule shadows a later one when every condition it states, the later one
-    also states with the same value. Then any request the later rule matches, the earlier
-    rule matched first."""
-    return all(k in later and later[k] == v for k, v in earlier.items())
+    """True when every request the later rule matches, the earlier rule matches first.
+
+    Each condition the earlier rule states must be implied by the later rule's match:
+    equal values, a token range that contains the later range, and attribute
+    conditions the later rule also requires."""
+    for key, value in earlier.items():
+        if key == "token_estimate":
+            if not _range_covers(value, later.get("token_estimate")):
+                return False
+        elif key == "attributes":
+            later_attrs = later.get("attributes") or {}
+            if any(later_attrs.get(k) != v for k, v in value.items()):
+                return False
+        elif later.get(key) != value:
+            return False
+    return True
 
 
 def lint(
@@ -103,8 +123,6 @@ def lint(
         where = f"rule {r['id']}"
         cands = r["candidates"]
         referenced.update(cands)
-        if len(cands) != len(set(cands)):
-            f(Finding("LINT-DUP-FALLBACK", ERROR, where, "duplicate candidate"))
         unknown = [c for c in cands if c not in models]
         for c in unknown:
             f(Finding("LINT-UNKNOWN-CANDIDATE", ERROR, where, f"{c!r} is not in the catalog"))
@@ -119,9 +137,17 @@ def lint(
                 )
             )
         known = [models[c] for c in cands if c in models]
-        match_class = (r.get("match") or {}).get("data_class")
-        possible = [match_class] if match_class else classes
-        live = [m for m in known if m["status"] != "blocked"]
+        rmatch = r.get("match") or {}
+        possible = [rmatch["data_class"]] if rmatch.get("data_class") else classes
+        reaching = [t for t in tenants if rmatch.get("tenant") in (None, t["id"])]
+        needs = set(constraints.get("capabilities_required", ()))
+        live = [
+            m
+            for m in known
+            if m["status"] != "blocked"
+            and needs <= set(m["capabilities"])
+            and any(set(m["residency"]) <= set(t["entitlements"]["residency"]) for t in reaching)
+        ]
         if known and not any(c in m["data_classes_allowed"] for m in live for c in possible):
             f(Finding("LINT-NEVER-ELIGIBLE", ERROR, where, "no candidate can ever be eligible"))
         if len(cands) == 1:
@@ -178,6 +204,8 @@ def lint(
                     x["price"]["input_per_mtok"] > m["price"]["input_per_mtok"]
                     or x["price"]["output_per_mtok"] > m["price"]["output_per_mtok"]
                     or x["context_window"] < m["context_window"]
+                    or x["max_output_tokens"] > m["max_output_tokens"]
+                    or not set(x["residency"]) <= set(m["residency"])
                     or not set(m["data_classes_allowed"]) <= set(x["data_classes_allowed"])
                 )
                 if bad:
@@ -226,8 +254,9 @@ def _cmp_number(old, new, higher_is: str, where, what) -> list[Change]:
     if old == new:
         return []
     if old is None or new is None:
-        widened = (new is None) if higher_is == WIDENING else (old is None)
-        return [Change(WIDENING if widened else NARROWING, where, f"{what} added or removed")]
+        # A limit that disappears admits more; a limit that appears admits less.
+        kind = WIDENING if new is None else NARROWING
+        return [Change(kind, where, f"{what} {'removed' if new is None else 'added'}")]
     up = new > old
     widens = up if higher_is == WIDENING else not up
     return [Change(WIDENING if widens else NARROWING, where, f"{what} {old} -> {new}")]
@@ -254,9 +283,12 @@ def _diff_model(old, new, classes) -> list[Change]:
     out += _cmp_set(old["capabilities"], new["capabilities"], where, "capabilities")
     out += _cmp_set(old["residency"], new["residency"], where, "residency")
     out += _cmp_set(old["regions"], new["regions"], where, "regions")
-    out += _cmp_number(
-        _STATUS_RANK[old["status"]], _STATUS_RANK[new["status"]], WIDENING, where, "status"
-    )
+    if old["status"] not in _STATUS_RANK or new["status"] not in _STATUS_RANK:
+        out.append(Change(WIDENING, where, "unclassified status"))
+    else:
+        out += _cmp_number(
+            _STATUS_RANK[old["status"]], _STATUS_RANK[new["status"]], WIDENING, where, "status"
+        )
     out += _cmp_number(old.get("retire_after"), new.get("retire_after"), WIDENING, where, "retire")
     out += _cmp_number(old["context_window"], new["context_window"], WIDENING, where, "context")
     q = {"unevaluated": 0}
@@ -269,6 +301,14 @@ def _diff_model(old, new, classes) -> list[Change]:
     )
     for k in ("input_per_mtok", "output_per_mtok"):
         out += _cmp_number(old["price"][k], new["price"][k], NARROWING, where, k)
+    cosmetic = {"source", "effective_date", "cache_read_per_mtok", "cache_write_per_mtok",
+                "batch_rate", "service_tier"}  # fmt: skip
+    for k in sorted(set(old["price"]) | set(new["price"])):
+        if k in ("input_per_mtok", "output_per_mtok") or old["price"].get(k) == new["price"].get(k):
+            continue
+        # Currency and long-context bands change worst-case cost in ways not ranked here.
+        kind = PREFERENCE if k in cosmetic else WIDENING
+        out.append(Change(kind, where, f"price {k} changed"))
     handled = {"id", "kind", "provider", "data_classes_allowed", "capabilities", "residency",
                "regions", "status", "retire_after", "context_window", "quality_tier", "price",
                "max_output_tokens"} | _MODEL_PREFERENCE  # fmt: skip
@@ -288,7 +328,7 @@ def _diff_model(old, new, classes) -> list[Change]:
     return out
 
 
-def _diff_tenant(old, new, classes) -> list[Change]:
+def _diff_tenant(old, new, classes, old_default, new_default) -> list[Change]:
     where = f"tenant {new['id']}"
     oe, ne = old["entitlements"], new["entitlements"]
     out = _cmp_set(oe["task_types"], ne["task_types"], where, "task types")
@@ -298,16 +338,40 @@ def _diff_tenant(old, new, classes) -> list[Change]:
         return classes.index(c) if c in classes else len(classes)
 
     out += _cmp_number(
-        rank(oe.get("max_data_class")), rank(ne.get("max_data_class")), WIDENING, where, "class"
+        rank(oe.get("max_data_class") or old_default),
+        rank(ne.get("max_data_class") or new_default),
+        WIDENING,
+        where,
+        "class ceiling",
     )
-    ob = {(b["period"]): b for b in old.get("budgets", ())}
-    nb = {(b["period"]): b for b in new.get("budgets", ())}
-    for period in set(ob) | set(nb):
-        o, n = ob.get(period), nb.get(period)
-        out += _cmp_number(o and o["limit"], n and n["limit"], WIDENING, where, f"{period} budget")
-        if o and n and o != n and o["limit"] == n["limit"]:
-            relaxed = n["on_exhaust"] == "downgrade" and o["on_exhaust"] != "downgrade"
-            out.append(Change(WIDENING if relaxed else PREFERENCE, where, "budget settings"))
+
+    def keyed(budgets):
+        seen: dict[str, int] = {}
+        keyed_map = {}
+        for b in budgets:
+            n = seen.get(b["period"], 0)
+            seen[b["period"]] = n + 1
+            keyed_map[(b["period"], n)] = b
+        return keyed_map
+
+    ob, nb = keyed(old.get("budgets", ())), keyed(new.get("budgets", ()))
+    for key in sorted(set(ob) | set(nb)):
+        o, n = ob.get(key), nb.get(key)
+        label = f"{key[0]} budget"
+        if o is None or n is None:
+            out.append(Change(NARROWING if o is None else WIDENING, where, f"{label} changed"))
+            continue
+        out += _cmp_number(o["limit"], n["limit"], WIDENING, where, label)
+        out += _cmp_number(
+            o.get("overage_limit"), n.get("overage_limit"), WIDENING, where, "overage limit"
+        )
+        if n["on_exhaust"] != o["on_exhaust"]:
+            kind = WIDENING if n["on_exhaust"] == "downgrade" else NARROWING
+            out.append(Change(kind, where, "budget exhaustion action"))
+        if n.get("downgrade_rule") != o.get("downgrade_rule") and n["on_exhaust"] == "downgrade":
+            out.append(Change(WIDENING, where, "downgrade rule changed"))
+        if n.get("warn_at") != o.get("warn_at"):
+            out.append(Change(PREFERENCE, where, "warning threshold"))
     relax = [
         ("mode", "observe", "observe mode"),
         ("fail_mode", "open", "fail-open"),
@@ -317,11 +381,19 @@ def _diff_tenant(old, new, classes) -> list[Change]:
         if old.get(key) != new.get(key):
             kind = WIDENING if new.get(key) == relaxed_value else NARROWING
             out.append(Change(kind, where, f"{label} {'on' if kind == WIDENING else 'off'}"))
+    handled = {"id", "entitlements", "budgets", "mode", "fail_mode", "content_capture"}
     for key in sorted(set(old) | set(new)):
-        handled = {"id", "entitlements", "budgets", "mode", "fail_mode", "content_capture"}
-        if key not in handled and old.get(key) != new.get(key):
-            kind = PREFERENCE if key in ("rate_limits", "retry_budget", "review_by") else WIDENING
-            out.append(Change(kind, where, f"{key} changed"))
+        if key in handled or old.get(key) == new.get(key):
+            continue
+        if key == "review_by":
+            later = str(new.get(key)) > str(old.get(key))
+            kind = WIDENING if (new.get("mode") == "observe" and later) else PREFERENCE
+        elif key == "fail_open_cap" and old.get(key) is not None and new.get(key) is not None:
+            out += _cmp_number(old[key], new[key], WIDENING, where, "fail-open cap")
+            continue
+        else:
+            kind = PREFERENCE if key in ("rate_limits", "retry_budget") else WIDENING
+        out.append(Change(kind, where, f"{key} changed"))
     return out
 
 
@@ -380,7 +452,13 @@ def classify_change(
         elif tid not in nt:
             changes.append(Change(NARROWING, f"tenant {tid}", "removed"))
         elif ot[tid] != nt[tid]:
-            changes += _diff_tenant(ot[tid], nt[tid], classes)
+            changes += _diff_tenant(
+                ot[tid],
+                nt[tid],
+                classes,
+                old_policy["defaults"]["default_data_class"],
+                new_policy["defaults"]["default_data_class"],
+            )
 
     orules = [r["id"] for r in old_policy["rules"]]
     nrules = [r["id"] for r in new_policy["rules"]]

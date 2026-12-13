@@ -1,0 +1,43 @@
+# Alarm and failure-mode index for the runbooks in this directory (framework 6.3, 6.5, 7.2).
+# tests/test_docs.py checks that every alarm the code raises, every required alarm in
+# section 6.5 and every detection in section 7.2 is listed here with a runbook that exists,
+# and that every failure mode in section 6.3 has one.
+#
+# source: code       raised by the router today, through its alarm hook
+#         required   a section 6.5 alarm, computed from metrics or records
+#         detection  a section 7.2 detection, computed from records or audit logs
+# wired: where the alarm fires now. "local" is the gateway in this repository. "batch 5"
+# is the AWS reference, where CloudWatch alarms and the detections are built.
+alarms:
+  - {name: config_rejected, source: code, section: "6.3", wired: local, runbook: invalid-config.md}
+  - {name: control_plane_refresh_failed, source: code, section: "6.3", wired: local, runbook: control-plane-unreachable.md}
+  - {name: unknown_provider_model, source: code, section: "6.3", wired: local, runbook: unknown-provider-model.md}
+  - {name: reconciler_failed, source: code, section: "4.2", wired: local, runbook: crash-after-dispatch.md}
+  - {name: burn_rate, source: required, section: "6.2", wired: batch 5, runbook: slo-burn.md}
+  - {name: fallback_rate, source: required, section: "6.5", wired: batch 5, runbook: provider-degraded.md}
+  - {name: breaker_opens, source: required, section: "6.5", wired: batch 5, runbook: provider-degraded.md}
+  - {name: evidence_buffer_depth, source: required, section: "6.5", wired: batch 5, runbook: evidence-bucket-unavailable.md}
+  - {name: oldest_buffered_record_age, source: required, section: "6.5", wired: batch 5, runbook: evidence-bucket-unavailable.md}
+  - {name: control_plane_refresh_age, source: required, section: "6.5", wired: batch 5, runbook: control-plane-unreachable.md}
+  - {name: state_store_latency, source: required, section: "6.5", wired: batch 5, runbook: state-store-unavailable.md}
+  - {name: chain_gap, source: required, section: "6.5", wired: batch 5, runbook: chain-gap.md}
+  - {name: price_stale_count, source: required, section: "6.5", wired: batch 5, runbook: prices-stale.md}
+  - {name: auth_failure_spike, source: detection, section: "7.2", wired: batch 5, runbook: security-detections.md}
+  - {name: unexplained_control_plane_write, source: detection, section: "7.2", wired: batch 5, runbook: security-detections.md}
+  - {name: data_class_or_residency_spike, source: detection, section: "7.2", wired: batch 5, runbook: security-detections.md}
+  - {name: observe_would_refuse, source: detection, section: "7.2", wired: batch 5, runbook: security-detections.md}
+  - {name: config_hash_change_outside_deploy, source: detection, section: "7.2", wired: batch 5, runbook: invalid-config.md}
+  - {name: budget_burn_anomaly, source: detection, section: "7.2", wired: batch 5, runbook: security-detections.md}
+failure_modes:
+  - {mode: One provider times out or throttles, runbook: provider-degraded.md}
+  - {mode: Every eligible model unavailable, runbook: all-providers-unavailable.md}
+  - {mode: Mid-stream provider failure, runbook: stream-interrupted.md}
+  - {mode: State store unavailable, runbook: state-store-unavailable.md}
+  - {mode: S3 evidence bucket unavailable, runbook: evidence-bucket-unavailable.md}
+  - {mode: EFS unavailable, runbook: evidence-buffer-unavailable.md}
+  - {mode: Control-plane table unreachable, runbook: control-plane-unreachable.md}
+  - {mode: Task killed with buffered records, runbook: task-killed-with-buffered-records.md}
+  - {mode: Task crashes after dispatch, runbook: crash-after-dispatch.md}
+  - {mode: Invalid config pushed, runbook: invalid-config.md}
+  - {mode: Prices stale, runbook: prices-stale.md}
+  - {mode: Provider reports a model outside the catalog, runbook: unknown-provider-model.md}

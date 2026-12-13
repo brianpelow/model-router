@@ -8,7 +8,7 @@ Framework sections 3.1 to 3.3 and Appendix A.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 UNEVALUATED = "unevaluated"
@@ -38,6 +38,13 @@ def parse_instant(value: Any) -> datetime:
 
 
 @dataclass(frozen=True)
+class PriceBand:
+    above_input_tokens: int
+    input_per_mtok: float
+    output_per_mtok: float
+
+
+@dataclass(frozen=True)
 class Price:
     input_per_mtok: float
     output_per_mtok: float
@@ -46,6 +53,19 @@ class Price:
     source: str
     cache_read_per_mtok: float | None = None
     cache_write_per_mtok: float | None = None
+    long_context_bands: tuple[PriceBand, ...] = ()
+
+    def rates_for(self, input_tokens: int) -> tuple[float, float]:
+        """Input and output rates for a request of this size (ADR 0011, item 10).
+
+        When the input exceeds a band's threshold, that band's rates apply to the whole
+        request. The highest threshold exceeded wins.
+        """
+        applicable = [b for b in self.long_context_bands if input_tokens > b.above_input_tokens]
+        if not applicable:
+            return self.input_per_mtok, self.output_per_mtok
+        band = max(applicable, key=lambda b: b.above_input_tokens)
+        return band.input_per_mtok, band.output_per_mtok
 
 
 @dataclass(frozen=True)
@@ -102,6 +122,14 @@ class Model:
                 source=p["source"],
                 cache_read_per_mtok=p.get("cache_read_per_mtok"),
                 cache_write_per_mtok=p.get("cache_write_per_mtok"),
+                long_context_bands=tuple(
+                    PriceBand(
+                        int(b["above_input_tokens"]),
+                        float(b["input_per_mtok"]),
+                        float(b["output_per_mtok"]),
+                    )
+                    for b in p.get("long_context_bands", ())
+                ),
             ),
             status=d["status"],
             owner=d["owner"],
@@ -263,3 +291,10 @@ class Snapshot:
     budget_remaining: float
     breakers_open: frozenset[str] = frozenset()
     session_pin: SessionPin | None = None
+    blocked_models: frozenset[str] = frozenset()
+    disabled_tenants: frozenset[str] = frozenset()
+
+    @property
+    def utc_date(self) -> date:
+        """The calendar date of the clock in UTC, whatever offset the instant carries."""
+        return self.clock.astimezone(UTC).date()

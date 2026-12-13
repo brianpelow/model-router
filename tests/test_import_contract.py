@@ -13,6 +13,8 @@ import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "model_router"
 PURE_MODULES = ["engine.py", "meter.py", "model.py", "explain.py"]
+# lint is pure in behavior but validates with jsonschema, which reads no files itself.
+LINT_ALLOWED = {"jsonschema"}
 
 FORBIDDEN_IMPORTS = {
     "socket", "ssl", "http", "urllib", "requests", "httpx", "aiohttp",
@@ -20,26 +22,41 @@ FORBIDDEN_IMPORTS = {
     "openai", "anthropic",
     "random", "secrets", "uuid", "time",
     "os", "sys", "subprocess", "shutil", "pathlib", "io", "tempfile", "glob",
-    "yaml", "json", "jsonschema", "logging",
+    "yaml", "json", "jsonschema", "logging", "importlib", "builtins", "ctypes",
 }  # fmt: skip
 FORBIDDEN_LOCAL = {"cli", "adapters", "server", "evidence", "runtime"}
-FORBIDDEN_CALLS = {"now", "utcnow", "today", "time", "monotonic", "open", "input", "print"}
+FORBIDDEN_CALLS = {"now", "utcnow", "today", "time", "monotonic", "open", "input", "print",
+                   "__import__", "import_module", "exec", "eval", "compile"}  # fmt: skip
 
 
-def violations(path: Path) -> list[str]:
+def violations(path: Path, allowed: frozenset[str] = frozenset()) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.split(".")[0] in FORBIDDEN_IMPORTS:
+                root = alias.name.split(".")[0]
+                if root in FORBIDDEN_IMPORTS - allowed:
+                    found.append(f"{path.name}:{node.lineno} imports {alias.name}")
+                if (
+                    root == "model_router"
+                    and alias.name.split(".")[1:2]
+                    and (alias.name.split(".")[1] in FORBIDDEN_LOCAL)
+                ):
                     found.append(f"{path.name}:{node.lineno} imports {alias.name}")
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
-            if node.level == 0 and module.split(".")[0] in FORBIDDEN_IMPORTS:
+            parts = module.split(".") if module else []
+            if node.level == 0 and parts and parts[0] in FORBIDDEN_IMPORTS - allowed:
                 found.append(f"{path.name}:{node.lineno} imports from {module}")
-            if node.level > 0 and module.split(".")[0] in FORBIDDEN_LOCAL:
-                found.append(f"{path.name}:{node.lineno} imports local {module}")
+            local = []
+            if node.level > 0:
+                local = parts[:1] if parts else [a.name for a in node.names]
+            elif parts[:1] == ["model_router"]:
+                local = parts[1:2] if len(parts) > 1 else [a.name for a in node.names]
+            for name in local:
+                if name in FORBIDDEN_LOCAL:
+                    found.append(f"{path.name}:{node.lineno} imports local {name}")
         elif isinstance(node, ast.Call):
             func = node.func
             name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
@@ -55,15 +72,22 @@ def test_pure_module_has_no_io(name):
 
 
 @pytest.mark.requirement("P1")
+def test_lint_module_has_no_io_beyond_schema_validation():
+    assert violations(SRC / "lint.py", frozenset(LINT_ALLOWED)) == []
+
+
+@pytest.mark.requirement("P1")
 def test_contract_catches_a_violation(tmp_path):
     """The check must reject what it claims to reject (existence is not a property)."""
     bad = tmp_path / "bad.py"
     bad.write_text(
         "import socket\nfrom datetime import datetime\nx = datetime.now()\nopen('f')\n"
-        "from .cli import main\n"
+        "from .cli import main\nfrom . import cli\nfrom model_router.cli import main\n"
+        "import model_router.adapters\nimport importlib\nimportlib.import_module('os')\n"
+        "__import__('os')\n"
     )
     found = violations(bad)
-    assert len(found) == 4, found
+    assert len(found) == 10, found
 
 
 @pytest.mark.requirement("P7")

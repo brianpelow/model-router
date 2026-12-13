@@ -62,6 +62,7 @@ class Decision:
     refusal: Refusal | None = None
     worst_case: dict[str, float] = field(default_factory=dict)
     max_attempts: int = 1
+    mode: str = "enforce"
 
     @property
     def dispatched(self) -> bool:
@@ -79,52 +80,72 @@ def _refuse(request: Request, status: int, code: str, detail: str, attributes=No
     )
 
 
-def _normalize(request: Request, policy: Policy):
-    """Step 2. Returns (attributes, custom, refusal). Callers can narrow, never widen (P8)."""
-    tenant = policy.tenants.get(request.tenant)
-    if tenant is None:
-        return None, None, (400, "E_ENTITLEMENT", f"unknown tenant {request.tenant!r}")
-
-    custom: dict[str, str] = {}
-    for name, value in request.headers.items():
-        if not name.startswith("X-Route-"):
+def _route_headers(headers: dict[str, str]) -> dict[str, str]:
+    """Routing headers with case-insensitive names (ADR 0011, item 9). HTTP/2 lowercases
+    every header name, so the canonical form is restored here."""
+    canonical = {h.lower(): h for h in KNOWN_HEADERS}
+    out = {}
+    for name, value in headers.items():
+        low = name.lower()
+        if not low.startswith("x-route-"):
             continue
-        if name.startswith(ATTR_PREFIX):
-            attr_name = name[len(ATTR_PREFIX) :]
-            attr = policy.attributes.get(attr_name)
-            if attr is None:
-                return None, None, (400, "E_UNDECLARED_ATTRIBUTE", f"undeclared {attr_name!r}")
-            if value not in attr.values:
-                return None, None, (400, "E_BAD_HEADER", f"{attr_name}={value!r} not allowed")
-            custom[attr_name] = value
-        elif name not in KNOWN_HEADERS:
+        if low.startswith(ATTR_PREFIX.lower()):
+            out[ATTR_PREFIX + low[len(ATTR_PREFIX) :]] = value
+        else:
+            out[canonical.get(low, low)] = value
+    return out
+
+
+def _normalize(request: Request, policy: Policy, snapshot: Snapshot):
+    """Step 2. Returns (attributes, custom, refusal). Callers can narrow, never widen (P8).
+
+    Check order (ADR 0011, item 2): header names and values, undeclared attributes, task
+    entitlement, data class entitlement, attester credentials. Within each check, headers
+    are examined in sorted order so the first reported problem never depends on dict order.
+    """
+    tenant = policy.tenants.get(request.tenant)
+    if tenant is None or tenant.id in snapshot.disabled_tenants:
+        return None, None, (400, "E_ENTITLEMENT", f"tenant {request.tenant!r} not entitled")
+
+    headers = _route_headers(request.headers)
+    names = sorted(headers)
+
+    for name in names:
+        if not name.startswith(ATTR_PREFIX) and name not in KNOWN_HEADERS:
             return None, None, (400, "E_BAD_HEADER", f"unknown header {name!r}")
+    data_class = headers.get("X-Route-Data-Class")
+    if data_class is not None and data_class not in policy.data_classes:
+        return None, None, (400, "E_BAD_HEADER", f"unknown data class {data_class!r}")
+    attrs = {n[len(ATTR_PREFIX) :]: headers[n] for n in names if n.startswith(ATTR_PREFIX)}
+    for attr_name, value in attrs.items():
+        attr = policy.attributes.get(attr_name)
+        if attr is not None and value not in attr.values:
+            return None, None, (400, "E_BAD_HEADER", f"{attr_name}={value!r} not allowed")
+    for attr_name in attrs:
+        if attr_name not in policy.attributes:
+            return None, None, (400, "E_UNDECLARED_ATTRIBUTE", f"undeclared {attr_name!r}")
 
     attributes: dict[str, tuple[object, str]] = {}
-
-    task = request.headers.get("X-Route-Task")
+    task = headers.get("X-Route-Task")
     attributes["task_type"] = (task or DEFAULT_TASK, "supplied" if task else "defaulted")
     if attributes["task_type"][0] not in tenant.task_types:
         return None, None, (400, "E_ENTITLEMENT", "task type outside entitlement")
 
     tenant_max = policy.tenant_max_class(tenant)
-    data_class = request.headers.get("X-Route-Data-Class")
     if data_class is None:
         attributes["data_class"] = (tenant_max, "defaulted")
+    elif policy.class_rank(data_class) > policy.class_rank(tenant_max):
+        return None, None, (400, "E_ENTITLEMENT", "data class above entitlement")
     else:
-        if data_class not in policy.data_classes:
-            return None, None, (400, "E_BAD_HEADER", f"unknown data class {data_class!r}")
-        if policy.class_rank(data_class) > policy.class_rank(tenant_max):
-            return None, None, (400, "E_ENTITLEMENT", "data class above entitlement")
         attributes["data_class"] = (data_class, "supplied")
 
-    for attr_name in custom:
+    for attr_name in attrs:
         attr = policy.attributes[attr_name]
         if attr.source == "attested" and request.attester not in attr.attesters:
             return None, None, (400, "E_ENTITLEMENT", f"{attr_name} needs an attester credential")
 
     attributes["max_tokens"] = meter.capped_max_tokens(request.max_tokens, policy.max_output_tokens)
-    return attributes, custom, None
+    return attributes, {"headers": headers, "attrs": attrs}, None
 
 
 def _matches(rule: Rule, tenant_id: str, attributes, custom, input_tokens: int) -> bool:
@@ -141,7 +162,7 @@ def _matches(rule: Rule, tenant_id: str, attributes, custom, input_tokens: int) 
         hi = m["token_estimate"].get("max")
         if (lo is not None and input_tokens < lo) or (hi is not None and input_tokens > hi):
             return False
-    return all(custom.get(k) == v for k, v in (m.get("attributes") or {}).items())
+    return all(custom["attrs"].get(k) == v for k, v in (m.get("attributes") or {}).items())
 
 
 def _first_failure(
@@ -156,8 +177,12 @@ def _first_failure(
     cost: float,
 ) -> str | None:
     """Step 6. The first filter the model fails, in Appendix B order, or None."""
-    today = snapshot.clock.date()
-    if model.status == "blocked" or (model.retire_after is not None and today > model.retire_after):
+    today = snapshot.utc_date
+    if (
+        model.status == "blocked"
+        or model.id in snapshot.blocked_models
+        or (model.retire_after is not None and today > model.retire_after)
+    ):
         return "E_STATUS"
     if data_class not in model.data_classes_allowed:
         return "E_DATA_CLASS"
@@ -203,7 +228,7 @@ def _refusal_for_empty(eliminated: list[Elimination]) -> tuple[int, str]:
 
 def decide(request: Request, policy: Policy, catalog: Catalog, snapshot: Snapshot) -> Decision:
     """Decide which models may serve a request and in what order, and compute the hold."""
-    attributes, custom, refused = _normalize(request, policy)
+    attributes, custom, refused = _normalize(request, policy, snapshot)
     if refused is not None:
         return _refuse(request, *refused)
     tenant = policy.tenants[request.tenant]
@@ -228,7 +253,7 @@ def decide(request: Request, policy: Policy, catalog: Catalog, snapshot: Snapsho
     # Session pin (section 4.4, ADR 0010 items 10, 13 and 14).
     pin_state = "none"
     pinned: str | None = None
-    session = request.headers.get("X-Route-Session")
+    session = custom["headers"].get("X-Route-Session")
     if rule.affinity == "sticky_until_ineligible" and session and snapshot.session_pin:
         idle = (snapshot.clock - snapshot.session_pin.last_used).total_seconds()
         if idle > policy.session_idle_seconds:
@@ -283,6 +308,8 @@ def decide(request: Request, policy: Policy, catalog: Catalog, snapshot: Snapsho
             hint_state = "eliminated"
         elif pinned is not None and hint != pinned:
             hint_state = "overridden_by_pin"
+        elif hint == pinned:
+            hint_state = "applied"
         elif rule.strategy != "ordered":
             hint_state = "ignored_strategy"
         else:
@@ -305,6 +332,7 @@ def decide(request: Request, policy: Policy, catalog: Catalog, snapshot: Snapsho
         affinity_broken=pin_state == "broken",
         worst_case=worst,
         max_attempts=max_attempts,
+        mode=tenant.mode,
     )
 
     if not ranked:

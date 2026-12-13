@@ -193,6 +193,23 @@ WIDENING_TRIGGERS = {
     "price lowered": lambda p, c: model(c, "m-large")["price"].update(output_per_mtok=1.0),
     "quality tier raised": lambda p, c: model(c, "m-small").update(quality_tier=4),
     "unclassified field": lambda p, c: p["defaults"].update(max_request_bytes=1),
+    "quality floor removed": lambda p, c: rule(p, "summarize-cheap")["constraints"].pop(
+        "min_quality_tier"
+    ),
+    "cost ceiling removed": lambda p, c: rule(p, "summarize-cheap")["constraints"].pop(
+        "max_cost_per_request"
+    ),
+    "retirement removed": lambda p, c: model(c, "m-retired").pop("retire_after"),
+    "context window raised": lambda p, c: model(c, "m-medium").update(context_window=500000),
+    "output limit lowered": lambda p, c: model(c, "m-large").update(max_output_tokens=512),
+    "budget removed": lambda p, c: p["tenants"][0].update(budgets=[]),
+    "tenant added": lambda p, c: p["tenants"].append(
+        {**copy.deepcopy(p["tenants"][0]), "id": "t-new"}
+    ),
+    "attribute declared": lambda p, c: p["attributes"].append(
+        {"name": "tier", "values": ["gold"], "source": "caller"}
+    ),
+    "currency changed": lambda p, c: model(c, "m-small")["price"].update(currency="EUR"),
 }
 
 
@@ -226,6 +243,17 @@ def test_preference_changes_classify_as_preference():
 
 def test_no_change_classifies_as_none():
     assert classify() == "none"
+
+
+@pytest.mark.requirement("LINT-DIFF-WIDENING")
+@settings(max_examples=60, deadline=None)
+@given(st.lists(st.sampled_from(sorted(WIDENING_TRIGGERS)), min_size=1, max_size=4, unique=True))
+def test_any_combination_of_widening_triggers_is_widening(names):
+    """Property: no mix of other changes can hide a widening one."""
+    p, c = copy.deepcopy(POLICY), copy.deepcopy(CATALOG)
+    for name in names:
+        WIDENING_TRIGGERS[name](p, c)
+    assert classify(p, c) == WIDENING
 
 
 @pytest.mark.requirement("LINT-DIFF-WIDENING")

@@ -48,6 +48,11 @@ class MemoryControlSource:
 
 
 class ControlPlaneCache:
+    """One caller refreshes at a time, outside the lock and with a time limit. Everyone
+    else is served the cached entries meanwhile, so a read that hangs delays at most the
+    one request doing it, by at most `read_timeout_s`, and counts as a failed refresh
+    (ADR 0017, item 9)."""
+
     def __init__(
         self,
         source: ControlSource,
@@ -55,30 +60,58 @@ class ControlPlaneCache:
         timer: Callable[[], float],
         alarm: Callable[[str, str], None] = lambda name, detail: None,
         refresh_s: float = REFRESH_S,
+        read_timeout_s: float = 2.0,
     ):
         self.source, self.max_age_s, self.timer = source, max_age_s, timer
-        self.alarm, self.refresh_s = alarm, refresh_s
+        self.alarm, self.refresh_s, self.read_timeout_s = alarm, refresh_s, read_timeout_s
         self._lock = threading.Lock()
         self._entries: ControlEntries | None = None
         self._read_at: float | None = None
         self._tried_at: float | None = None
+        self._refreshing = False
         self._failing = False
+
+    def _read(self) -> ControlEntries:
+        box: dict = {}
+
+        def run():
+            try:
+                box["entries"] = self.source.read()
+            except Exception as exc:  # reported below as a failed refresh
+                box["error"] = exc
+
+        worker = threading.Thread(target=run, daemon=True, name="control-plane-read")
+        worker.start()
+        worker.join(self.read_timeout_s)
+        if worker.is_alive():
+            raise TimeoutError("control-plane read timed out")
+        if "error" in box:
+            raise box["error"]
+        return box["entries"]
 
     def entries(self) -> ControlEntries:
         """The entries in force. Raises ControlPlaneStale once they are too old to trust."""
         with self._lock:
             now = self.timer()
-            if self._tried_at is None or now - self._tried_at >= self.refresh_s:
-                self._tried_at = now
-                try:
-                    entries = self.source.read()
-                except Exception as exc:
-                    if not self._failing:
-                        self.alarm("control_plane_refresh_failed", type(exc).__name__)
-                    self._failing = True
-                else:
-                    self._entries, self._read_at, self._failing = entries, now, False
-            if self._read_at is None or now - self._read_at > self.max_age_s:
+            due = self._tried_at is None or now - self._tried_at >= self.refresh_s
+            refresh = due and not self._refreshing
+            if refresh:
+                self._refreshing, self._tried_at = True, now
+        if refresh:
+            try:
+                entries = self._read()
+            except Exception as exc:
+                with self._lock:
+                    first = not self._failing
+                    self._failing, self._refreshing = True, False
+                if first:
+                    self.alarm("control_plane_refresh_failed", type(exc).__name__)
+            else:
+                with self._lock:
+                    self._entries, self._read_at = entries, self.timer()
+                    self._failing, self._refreshing = False, False
+        with self._lock:
+            if self._read_at is None or self.timer() - self._read_at > self.max_age_s:
                 raise ControlPlaneStale("control-plane entries are older than the cache limit")
             return self._entries
 

@@ -23,6 +23,7 @@ from model_router.durability import (
     MemoryObjectStore,
     StoreUnavailable,
     resume_head,
+    take_over,
 )
 from model_router.evidence import ChainWriter, missing_outcomes, verify_chain
 from model_router.model import Policy
@@ -42,6 +43,7 @@ class Task:
         self.flusher = Flusher(self.buffer, store, batch_size=7)
         self.token = leases.acquire(writer_id, name, rig.time.t, TTL)
         if self.token is not None:
+            take_over(self.buffer, store, self.token)
             epoch, sequence, head = resume_head(self.buffer)
             writer = ChainWriter(writer_id, epoch, sequence, head)
             rig.router.log = EvidenceLog(writer, BufferSink(self.buffer, lambda: self.token))
@@ -214,9 +216,11 @@ def test_fault_lease_contention_with_a_live_original_writer(durable, tmp_path):
 
 def test_a_fenced_store_rejects_an_old_token_even_after_the_buffer_check():
     store = MemoryObjectStore()
-    store.put("chains/x/1", b"{}", "writer-a", 2)
+    store.put("chains/writer-a/1", b"{}", "writer-a", 2)
     with pytest.raises(Fenced):
-        store.put("chains/x/2", b"{}", "writer-a", 1)
+        store.put("chains/writer-a/2", b"{}", "writer-a", 1)
+    with pytest.raises(Fenced):
+        store.put("chains/writer-b/1", b"{}", "writer-a", 3)
 
 
 @pytest.mark.requirement("FAIL-CRASH-AFTER-DISPATCH")

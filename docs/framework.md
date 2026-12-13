@@ -2,7 +2,7 @@
 
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
-Status: Accepted. Version 1.1, December 13, 2026. Version 1.1 folds in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
+Status: Accepted. Version 1.2, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folds in ADR 0011, eight decisions made while building the engine. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
 
 ## Summary
 
@@ -99,7 +99,7 @@ Tenants carry entitlements (allowed task types, highest data class, residency), 
 
 Data classes are declared once, in `defaults.data_classes`, ordered from least to most sensitive. "Above" and "most restrictive" use that order.
 
-Rules are evaluated in order, first match wins. A rule matches on task type, data class, tenant, a token-estimate range and declared custom attributes. It names ordered candidates, a strategy (`ordered`, `cheapest_eligible`, `lowest_latency_eligible`, `highest_quality_within_cost`), optional constraints (cost ceiling, quality floor, latency ceiling, required capabilities), session affinity and fallback settings. A policy must end with a catch-all rule, so no request falls through to undefined behavior.
+Rules are evaluated in order, first match wins. A rule matches on task type, data class, tenant, a token-estimate range and declared custom attributes. It names ordered candidates, a strategy (`ordered`, `cheapest_eligible`, `lowest_latency_eligible`, `highest_quality_within_cost`), optional constraints (cost ceiling, quality floor, required capabilities; a latency ceiling is reserved until an ADR assigns it a reason code), session affinity and fallback settings. A policy must end with a catch-all rule, so no request falls through to undefined behavior.
 
 Budgets carry a period, a limit, a warning threshold and an exhaustion action. The action is `reject` or `downgrade` to a named rule with an `overage_limit`, after which the tenant is rejected, so spend after exhaustion is always capped.
 
@@ -118,7 +118,7 @@ Callers send a standard request body through an ingress adapter. Version 1 ships
 | `X-Route-Dry-Run` | Returns the explain output without dispatching |
 | `X-Route-Version` | Contract version the caller expects |
 
-The body's `model` field is a hint with defined behavior. If it names an eligible catalog ID, the `ordered` strategy places it first when no session pin applies (section 4.4). If it names an eliminated catalog ID, the request proceeds with the ranked set and the response reports the elimination. An unknown name is ignored and reported. The response's `X-Route-Model` header is always authoritative. The decision record marks each attribute as `supplied`, `defaulted` or `capped`, so an engineer sees exactly why a request routed as it did.
+The body's `model` field is a hint with defined behavior. If it names an eligible catalog ID, the `ordered` strategy places it first when no session pin applies (section 4.4). If it names an eliminated catalog ID, the request proceeds with the ranked set and the response reports the elimination. An unknown name, or one the matched rule does not list, is ignored and reported. The router never routes outside the matched rule. The response's `X-Route-Model` header is always authoritative. The decision record marks each attribute as `supplied`, `defaulted` or `capped`, so an engineer sees exactly why a request routed as it did.
 
 ### 3.4 The decision record is written twice
 
@@ -613,7 +613,7 @@ Each decision below was confirmed when this version was accepted. Defaults are v
 | `defaults` | `data_classes` (ordered, least to most sensitive), `default_data_class`, `max_output_tokens`, `max_request_bytes`, `price_staleness_days`, `evaluation_staleness_days`, retry and breaker defaults, session idle time, control-plane cache limit, `egress_firewall` (`on` or `exception` with an approval reference) |
 | `attributes` | name, allowed values, `source` (`caller` or `attested`), and for attested attributes the attester credentials allowed to set them |
 | `tenants` | `id`, `entitlements` (task types, max data class, residency), `budgets` (period, limit, warn_at, on_exhaust, downgrade_rule, overage_limit), `rate_limits`, `retry_budget`, `mode` with `review_by` when observe, `fail_mode`, `content_capture` |
-| `rules` | `id`, `match`, `candidates`, `strategy`, `constraints` (`max_cost_per_request`, `min_quality_tier`, `max_latency_tier`, `capabilities_required`), `affinity` (`none` or `sticky_until_ineligible`), `fallback` (`max_attempts`, `retry_on`, `per_attempt_timeout_ms`, `total_deadline_ms`, `ttft_timeout_ms`) |
+| `rules` | `id`, `match`, `candidates`, `strategy`, `constraints` (`max_cost_per_request`, `min_quality_tier`, `capabilities_required`; `max_latency_tier` is reserved), `affinity` (`none` or `sticky_until_ineligible`), `fallback` (`max_attempts`, `retry_on`, `per_attempt_timeout_ms`, `total_deadline_ms`, `ttft_timeout_ms`) |
 
 ## Appendix B. Reason codes and the error contract
 
@@ -636,7 +636,7 @@ Hard filters apply in this order. Eliminated models are listed in candidate orde
 | No eligible model | 422 | No | No |
 | Budget exhausted | 402 | No | No |
 | Rate limited | 429 | Yes | Yes |
-| Entitlement violation (`E_ENTITLEMENT`), undeclared attribute (`E_UNDECLARED_ATTRIBUTE`) or bad header (`E_BAD_HEADER`) | 400 | No | No |
+| Entitlement violation or unknown tenant (`E_ENTITLEMENT`), undeclared attribute (`E_UNDECLARED_ATTRIBUTE`), or an unknown header, data class or attribute value (`E_BAD_HEADER`) | 400 | No | No |
 | All eligible providers unavailable | 503 | Yes | Yes |
 | Evidence buffer full or decision write failed | 503 | Yes | Yes |
 | Router deadline exceeded | 504 | Yes | No |

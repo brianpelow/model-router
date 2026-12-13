@@ -14,3 +14,4 @@ Each ADR records one decision: its context, what was chosen, the alternatives an
 | [0008](0008-use-dynamodb-for-state-with-a-read-only-control-plane.md) | Use DynamoDB for state with a read-only control plane | Accepted |
 | [0009](0009-commit-evidence-to-efs-and-anchor-it-in-s3-object-lock.md) | Commit evidence to EFS and anchor it in S3 Object Lock | Accepted |
 | [0010](0010-clarifications-found-while-writing-the-golden-fixtures.md) | Clarifications found while writing the golden fixtures | Accepted with framework v1.1 |
+| [0011](0011-decisions-made-while-building-the-engine.md) | Decisions made while building the engine | Accepted with framework v1.2 |

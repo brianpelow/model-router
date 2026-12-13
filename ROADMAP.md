@@ -1,6 +1,6 @@
 # Roadmap
 
-**Now (December 13, 2026): batch 1 is built and awaiting its outside-practitioner walkthrough. Nothing has shipped.**
+**Now (December 13, 2026): batch 2, the engine, is done. Batch 1 awaits its outside-practitioner walkthrough. Batch 3 is next. Nothing has been released.**
 
 Releases are gated, not dated. Each gate is recorded here with the date it passed or failed. The working target is batches 1 to 4 and 6 within eight weeks of the framework's acceptance, by February 7, 2027. Batch 5 waits for the R1 gate.
 
@@ -21,7 +21,7 @@ Developer experience is tracked by time to first routed request, refusals by rea
 Numbered as in the framework. The local experience (batch 6) comes before AWS (batch 5) so engineers can try the router without an AWS account, and so the most expensive increment waits for evidence that people want it.
 
 - [ ] **Batch 1. Scaffold and contracts.** JSON Schemas, illustrative examples, `AGENTS.md`, ADRs for each major decision, and golden decision fixtures written from the framework before any engine code. An outside-practitioner walkthrough of the schemas. *Built: schemas, examples, ADRs 0001 to 0010, 37 golden fixtures and a 122-entry requirements register, with writing the fixtures producing framework v1.1. The box stays open until the walkthrough is held.*
-- [ ] **Batch 2. The engine.** `decide()`, lint, lint diff, explain and test. Property tests prove that a preference never readmits an eliminated model, that fallback stays inside the eligible set and that callers can't widen their entitlements. An import contract proves the engine performs no I/O.
+- [x] **Batch 2. The engine.** `decide()`, lint, lint diff, explain and test. Property tests prove that a preference never readmits an eliminated model, that fallback stays inside the eligible set and that callers can't widen their entitlements. An import contract proves the engine performs no I/O. *Done December 13, 2026: the engine reproduced all 37 golden fixtures, unedited, on its first run, so the central claim held. Built ahead of the batch 1 walkthrough at the maintainer's call; anything the walkthrough changes in the schema arrives through an ADR.*
 - [ ] **Batch 3. Evidence and cost.** Budget reservations, two-phase hash-chained records, replay, simulate and the FOCUS 1.5 cost export. Replay of 1,000 generated decisions must match exactly. *Ships R1.*
 - [ ] **Batch 4. Runtime.** Provider adapters, streaming, retries, breakers, session affinity and a fault-injection suite.
 - [ ] **Batch 6. Local experience.** Compose demo, docs, runbooks, migration guide and a load test. *Ships R2.*

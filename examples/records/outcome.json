@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0",
+  "record_type": "outcome",
+  "decision_id": "6f1c2a4e-8b3d-4c1a-9e2f-0a7b5c3d1e9f",
+  "timestamp": "2026-12-13T12:00:01.240Z",
+  "attempts": [
+    {
+      "model": "general-small",
+      "outcome": "ok",
+      "latency_ms": 1180,
+      "usage": {
+        "input_tokens": 1000,
+        "output_tokens": 250
+      },
+      "cost": 0.0005625
+    }
+  ],
+  "served_by": "general-small",
+  "provider_reported_model": "example.small-model-v1",
+  "delegated_selection": false,
+  "usage": {
+    "input_tokens": 1000,
+    "output_tokens": 250
+  },
+  "cost": {
+    "reserved": 0.01074,
+    "actual": 0.0005625,
+    "released": 0.0101775,
+    "currency": "USD",
+    "price_effective_date": "2026-12-01"
+  },
+  "pin_after": null,
+  "synthesized": false,
+  "writer_id": "task-a1",
+  "chain_epoch": 1,
+  "sequence": 42,
+  "prev_record_sha256": "b397eee75dd95f7e5a92758f956498e0059310202c2ec672082b2775990e6563",
+  "record_sha256": "399bc95da75ca250b6b4e7feabcfbbe8873ba1f17c22515b4b5e5e8a38480263"
+}

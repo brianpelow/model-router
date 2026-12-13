@@ -1,0 +1,35 @@
+# Illustrative policy. Synthetic tenant and limits.
+schema_version: "1.0"
+defaults:
+  data_classes: [public, internal, confidential]
+  default_data_class: confidential
+  max_output_tokens: 4096
+  max_request_bytes: 1048576
+  price_staleness_days: 30
+  evaluation_staleness_days: 180
+  session_idle_seconds: 1800
+  control_plane_cache_seconds: 60
+  egress_firewall: {mode: "on"}
+tenants:
+  - id: team-a
+    entitlements:
+      task_types: [chat, summarize]
+      max_data_class: confidential
+      residency: [us]
+    budgets:
+      - {period: month, limit: 500, warn_at: 0.8, on_exhaust: reject}
+    rate_limits: {requests_per_minute: 600, tokens_per_minute: 2000000}
+    mode: enforce
+    fail_mode: closed
+    content_capture: false
+rules:
+  - id: summarize-internal
+    match: {task_type: summarize, data_class: internal}
+    candidates: [general-small, general-large]
+    strategy: cheapest_eligible
+    constraints: {max_cost_per_request: 0.01}
+    fallback: {max_attempts: 2, retry_on: [timeout, throttled]}
+  - id: catch-all
+    match: {}
+    candidates: [general-large]
+    strategy: ordered

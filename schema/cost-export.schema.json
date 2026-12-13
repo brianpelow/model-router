@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/brianpelow/model-router/schema/cost-export.schema.json",
+  "title": "Daily cost export row",
+  "description": "One row per day, tenant, model and attribution key. Mapped to FOCUS 1.5 AI model billing properties (ModelId, ModelDeveloper, ModelFamily, ModelVersion, TokenDirection, TokenCacheAction) in docs/cost-export.md. Framework section 3.5.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "date": {
+      "type": "string",
+      "format": "date"
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "model_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "model_developer": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model_family": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attribution": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "requests": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "input_tokens": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "output_tokens": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "cache_read_tokens": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "cache_write_tokens": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "model_cost": {
+      "type": "number",
+      "minimum": 0
+    },
+    "fallback_cost": {
+      "type": "number",
+      "minimum": 0
+    },
+    "allocated_fixed_cost": {
+      "type": "number",
+      "minimum": 0
+    },
+    "allocated_people_cost": {
+      "type": "number",
+      "minimum": 0
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "date",
+    "tenant",
+    "model_id",
+    "requests",
+    "input_tokens",
+    "output_tokens",
+    "model_cost",
+    "fallback_cost",
+    "currency"
+  ]
+}

@@ -1,0 +1,43 @@
+# Illustrative catalog. Synthetic identifiers, prices and references.
+schema_version: "1.0"
+models:
+  - id: general-small
+    kind: model
+    provider: bedrock
+    provider_model_id: example.small-model-v1
+    regions: [us-east-1]
+    residency: [us]
+    context_window: 128000
+    max_output_tokens: 4096
+    capabilities: [streaming, tools]
+    data_classes_allowed: [public, internal]
+    quality_tier: unevaluated
+    latency_tier: 2
+    price: {input_per_mtok: 0.25, output_per_mtok: 1.25, currency: USD,
+            effective_date: 2026-12-01, source: provider pricing page}
+    status: active
+    owner: platform-team
+    risk_tier: low
+    approval_ref: EXAMPLE-0001
+    assessment_ref: EXAMPLE-VENDOR-01
+  - id: general-large
+    kind: model
+    provider: bedrock
+    provider_model_id: example.large-model-v1
+    regions: [us-east-1]
+    residency: [us]
+    context_window: 200000
+    max_output_tokens: 8192
+    capabilities: [streaming, tools, json_mode]
+    data_classes_allowed: [public, internal, confidential]
+    quality_tier: 4
+    quality_evidence: eval-run-EXAMPLE-42
+    evaluated_on: 2026-11-15
+    latency_tier: 3
+    price: {input_per_mtok: 3.00, output_per_mtok: 15.00, currency: USD,
+            effective_date: 2026-12-01, source: provider pricing page}
+    status: active
+    owner: platform-team
+    risk_tier: medium
+    approval_ref: EXAMPLE-0002
+    assessment_ref: EXAMPLE-VENDOR-01

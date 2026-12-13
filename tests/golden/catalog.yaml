@@ -1,0 +1,190 @@
+# Golden fixture catalog. Synthetic. Each model exists to trigger a specific path:
+#   m-small        cheapest general model, no json_mode, internal at most
+#   m-medium       mid model, confidential, json_mode
+#   m-large        top model, every class and capability, expensive
+#   m-eu           eu residency only (E_RESIDENCY for us tenants)
+#   m-blocked      status blocked (E_STATUS)
+#   m-retired      active but past retire_after (E_STATUS)
+#   m-unevaluated  no evaluation evidence (E_QUALITY_FLOOR)
+#   m-third        third-party provider, public data only
+#   pr-family      a prompt router target with two members (delegated selection)
+schema_version: "1.0"
+models:
+  - id: m-small
+    kind: model
+    provider: bedrock
+    provider_model_id: example.small-v1
+    regions: [us-east-1]
+    residency: [us]
+    context_window: 32000
+    max_output_tokens: 4096
+    capabilities: [streaming, tools]
+    data_classes_allowed: [public, internal]
+    quality_tier: 2
+    quality_evidence: eval-GF-small
+    evaluated_on: 2026-11-01
+    latency_tier: 1
+    price: {input_per_mtok: 0.25, output_per_mtok: 1.25, currency: USD, effective_date: 2026-12-01, source: fixture}
+    status: active
+    owner: platform-team
+    risk_tier: low
+    approval_ref: GF-APPROVAL-01
+    assessment_ref: GF-VENDOR-01
+  - id: m-medium
+    kind: model
+    provider: bedrock
+    provider_model_id: example.medium-v1
+    regions: [us-east-1]
+    residency: [us]
+    context_window: 128000
+    max_output_tokens: 8192
+    capabilities: [streaming, tools, json_mode]
+    data_classes_allowed: [public, internal, confidential]
+    quality_tier: 3
+    quality_evidence: eval-GF-medium
+    evaluated_on: 2026-11-01
+    latency_tier: 2
+    price: {input_per_mtok: 3.00, output_per_mtok: 15.00, currency: USD, effective_date: 2026-12-01, source: fixture}
+    status: active
+    owner: platform-team
+    risk_tier: medium
+    approval_ref: GF-APPROVAL-02
+    assessment_ref: GF-VENDOR-01
+  - id: m-large
+    kind: model
+    provider: bedrock
+    provider_model_id: example.large-v1
+    regions: [us-east-1]
+    residency: [us]
+    context_window: 200000
+    max_output_tokens: 8192
+    capabilities: [streaming, tools, json_mode, vision, reasoning]
+    data_classes_allowed: [public, internal, confidential, restricted]
+    quality_tier: 5
+    quality_evidence: eval-GF-large
+    evaluated_on: 2026-11-01
+    latency_tier: 3
+    price: {input_per_mtok: 15.00, output_per_mtok: 75.00, currency: USD, effective_date: 2026-12-01, source: fixture}
+    status: active
+    owner: platform-team
+    risk_tier: high
+    approval_ref: GF-APPROVAL-03
+    assessment_ref: GF-VENDOR-01
+  - id: m-eu
+    kind: model
+    provider: bedrock
+    provider_model_id: example.medium-eu-v1
+    regions: [eu-west-1]
+    residency: [eu]
+    context_window: 128000
+    max_output_tokens: 8192
+    capabilities: [streaming, tools]
+    data_classes_allowed: [public, internal, confidential]
+    quality_tier: 3
+    quality_evidence: eval-GF-eu
+    evaluated_on: 2026-11-01
+    latency_tier: 2
+    price: {input_per_mtok: 3.00, output_per_mtok: 15.00, currency: USD, effective_date: 2026-12-01, source: fixture}
+    status: active
+    owner: platform-team
+    risk_tier: medium
+    approval_ref: GF-APPROVAL-04
+    assessment_ref: GF-VENDOR-01
+  - id: m-blocked
+    kind: model
+    provider: bedrock
+    provider_model_id: example.blocked-v1
+    regions: [us-east-1]
+    residency: [us]
+    context_window: 32000
+    max_output_tokens: 4096
+    capabilities: [streaming]
+    data_classes_allowed: [public, internal]
+    quality_tier: unevaluated
+    latency_tier: 1
+    price: {input_per_mtok: 0.05, output_per_mtok: 0.20, currency: USD, effective_date: 2026-12-01, source: fixture}
+    status: blocked
+    owner: platform-team
+    risk_tier: low
+    approval_ref: GF-APPROVAL-05
+    assessment_ref: GF-VENDOR-01
+  - id: m-retired
+    kind: model
+    provider: bedrock
+    provider_model_id: example.retired-v1
+    regions: [us-east-1]
+    residency: [us]
+    context_window: 32000
+    max_output_tokens: 4096
+    capabilities: [streaming]
+    data_classes_allowed: [public, internal]
+    quality_tier: 2
+    quality_evidence: eval-GF-retired
+    evaluated_on: 2026-05-01
+    latency_tier: 1
+    price: {input_per_mtok: 0.20, output_per_mtok: 0.80, currency: USD, effective_date: 2026-12-01, source: fixture}
+    status: active
+    retire_after: 2026-06-30
+    owner: platform-team
+    risk_tier: low
+    approval_ref: GF-APPROVAL-06
+    assessment_ref: GF-VENDOR-01
+  - id: m-unevaluated
+    kind: model
+    provider: bedrock
+    provider_model_id: example.new-v1
+    regions: [us-east-1]
+    residency: [us]
+    context_window: 32000
+    max_output_tokens: 4096
+    capabilities: [streaming]
+    data_classes_allowed: [public, internal]
+    quality_tier: unevaluated
+    latency_tier: 1
+    price: {input_per_mtok: 0.10, output_per_mtok: 0.40, currency: USD, effective_date: 2026-12-01, source: fixture}
+    status: active
+    owner: platform-team
+    risk_tier: low
+    approval_ref: GF-APPROVAL-07
+    assessment_ref: GF-VENDOR-01
+  - id: m-third
+    kind: model
+    provider: openai_compatible
+    provider_model_id: example-third-party-model
+    regions: [us]
+    residency: [us]
+    context_window: 128000
+    max_output_tokens: 8192
+    capabilities: [streaming, tools, json_mode]
+    data_classes_allowed: [public]
+    quality_tier: 4
+    quality_evidence: eval-GF-third
+    evaluated_on: 2026-11-01
+    latency_tier: 2
+    price: {input_per_mtok: 1.00, output_per_mtok: 4.00, currency: USD, effective_date: 2026-12-01, source: fixture}
+    status: active
+    owner: platform-team
+    risk_tier: medium
+    approval_ref: GF-APPROVAL-08
+    assessment_ref: GF-VENDOR-02
+  - id: pr-family
+    kind: prompt_router
+    provider: bedrock
+    provider_model_id: arn:aws:bedrock:us-east-1:000000000000:default-prompt-router/example-family
+    members: [example.family-small-v1, example.family-large-v1]
+    regions: [us-east-1]
+    residency: [us]
+    context_window: 32000
+    max_output_tokens: 4096
+    capabilities: [streaming]
+    data_classes_allowed: [public, internal]
+    quality_tier: 3
+    quality_evidence: eval-GF-family
+    evaluated_on: 2026-11-01
+    latency_tier: 2
+    price: {input_per_mtok: 3.00, output_per_mtok: 15.00, currency: USD, effective_date: 2026-12-01, source: fixture}
+    status: active
+    owner: platform-team
+    risk_tier: medium
+    approval_ref: GF-APPROVAL-09
+    assessment_ref: GF-VENDOR-01

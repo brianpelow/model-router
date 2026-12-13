@@ -1,0 +1,571 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/brianpelow/model-router/schema/policy.schema.json",
+  "title": "Routing policy",
+  "description": "Tenants, budgets, declared attributes and ordered rules. Framework section 3.2 and Appendix A. Rule order, the catch-all and reachability are checked by `router lint`, not by this schema.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "data_classes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "minItems": 1,
+          "description": "Ordered from least to most sensitive."
+        },
+        "default_data_class": {
+          "type": "string",
+          "minLength": 1
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_request_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "price_staleness_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "evaluation_staleness_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "session_idle_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "control_plane_cache_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "egress_firewall": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "on",
+                "exception"
+              ]
+            },
+            "approval_ref": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "mode": {
+                    "const": "exception"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "approval_ref"
+                ]
+              }
+            }
+          ]
+        },
+        "retry": {
+          "type": "object",
+          "properties": {
+            "backoff_base_ms": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "backoff_max_ms": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "breaker": {
+          "type": "object",
+          "properties": {
+            "error_rate_threshold": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "window_seconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "min_requests": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "fallback": {
+          "type": "object",
+          "properties": {
+            "max_attempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "retry_on": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "timeout",
+                  "throttled",
+                  "server_error"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "per_attempt_timeout_ms": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "total_deadline_ms": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "ttft_timeout_ms": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "max_attempts"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "data_classes",
+        "default_data_class",
+        "max_output_tokens",
+        "max_request_bytes",
+        "price_staleness_days",
+        "evaluation_staleness_days",
+        "session_idle_seconds"
+      ]
+    },
+    "attributes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,30}$"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "source": {
+            "enum": [
+              "caller",
+              "attested"
+            ]
+          },
+          "attesters": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "values",
+          "source"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "source": {
+                  "const": "attested"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "attesters"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "tenants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "entitlements": {
+            "type": "object",
+            "properties": {
+              "task_types": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              },
+              "max_data_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "residency": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "task_types",
+              "residency"
+            ]
+          },
+          "budgets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "period": {
+                  "enum": [
+                    "day",
+                    "month"
+                  ]
+                },
+                "limit": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "warn_at": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "on_exhaust": {
+                  "enum": [
+                    "reject",
+                    "downgrade"
+                  ]
+                },
+                "downgrade_rule": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+                },
+                "overage_limit": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "period",
+                "limit",
+                "on_exhaust"
+              ],
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "on_exhaust": {
+                        "const": "downgrade"
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": [
+                      "downgrade_rule",
+                      "overage_limit"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "rate_limits": {
+            "type": "object",
+            "properties": {
+              "requests_per_minute": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "tokens_per_minute": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "retry_budget": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "mode": {
+            "enum": [
+              "enforce",
+              "observe"
+            ]
+          },
+          "review_by": {
+            "type": "string",
+            "format": "date"
+          },
+          "fail_mode": {
+            "enum": [
+              "closed",
+              "open"
+            ]
+          },
+          "fail_open_cap": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "content_capture": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "entitlements",
+          "mode",
+          "fail_mode"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "mode": {
+                  "const": "observe"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "review_by"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "fail_mode": {
+                  "const": "open"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "fail_open_cap"
+              ]
+            }
+          }
+        ]
+      },
+      "minItems": 1
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "match": {
+            "type": "object",
+            "properties": {
+              "task_type": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+              },
+              "data_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "tenant": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+              },
+              "token_estimate": {
+                "type": "object",
+                "properties": {
+                  "min": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "max": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "additionalProperties": false
+              },
+              "attributes": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "strategy": {
+            "enum": [
+              "ordered",
+              "cheapest_eligible",
+              "lowest_latency_eligible",
+              "highest_quality_within_cost"
+            ]
+          },
+          "constraints": {
+            "type": "object",
+            "properties": {
+              "max_cost_per_request": {
+                "type": "number",
+                "minimum": 0
+              },
+              "min_quality_tier": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5
+              },
+              "max_latency_tier": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5
+              },
+              "capabilities_required": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "streaming",
+                    "tools",
+                    "json_mode",
+                    "vision",
+                    "reasoning"
+                  ]
+                },
+                "uniqueItems": true
+              }
+            },
+            "additionalProperties": false
+          },
+          "affinity": {
+            "enum": [
+              "none",
+              "sticky_until_ineligible"
+            ]
+          },
+          "fallback": {
+            "type": "object",
+            "properties": {
+              "max_attempts": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5
+              },
+              "retry_on": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "timeout",
+                    "throttled",
+                    "server_error"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "per_attempt_timeout_ms": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "total_deadline_ms": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "ttft_timeout_ms": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "max_attempts"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "match",
+          "candidates",
+          "strategy"
+        ]
+      },
+      "minItems": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "defaults",
+    "tenants",
+    "rules"
+  ]
+}

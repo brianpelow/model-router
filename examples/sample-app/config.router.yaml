@@ -1,0 +1,12 @@
+# After: the same application behind the router. Only this file changed.
+base_url: http://127.0.0.1:8080/v1
+api_key_env: ROUTER_API_KEY
+# A hint. The router decides within the policy, and X-Route-Model in the response says
+# which model served the request (framework section 3.3).
+model: fast-small
+default_headers:
+  X-Route-Task: summarize
+  X-Route-Data-Class: internal
+# The router already retries and falls back inside its deadline (framework section 10.3).
+max_retries: 1
+max_tokens: 120

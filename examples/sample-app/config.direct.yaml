@@ -1,0 +1,6 @@
+# Before: the application calls a provider directly. Illustrative endpoint and model.
+base_url: https://provider.example.com/v1
+api_key_env: PROVIDER_API_KEY
+model: demo.fast-small-v1
+max_retries: 2
+max_tokens: 120

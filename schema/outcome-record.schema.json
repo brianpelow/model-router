@@ -34,6 +34,9 @@
               "timeout",
               "throttled",
               "server_error",
+              "client_error",
+              "model_mismatch",
+              "stream_dropped",
               "unknown"
             ]
           },
@@ -173,6 +176,47 @@
       ]
     },
     "synthesized": {
+      "type": "boolean"
+    },
+    "result": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                502,
+                503,
+                504
+              ]
+            },
+            "code": {
+              "enum": [
+                "E_ALL_UNAVAILABLE",
+                "E_DEADLINE",
+                "E_MODEL_MISMATCH",
+                "E_PROVIDER_REJECTED",
+                "E_STREAM_INTERRUPTED"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "code"
+          ]
+        }
+      ],
+      "description": "null when served. Otherwise what the caller received."
+    },
+    "price_stale": {
+      "type": "boolean",
+      "description": "A price used to settle this request is older than defaults.price_staleness_days."
+    },
+    "streamed": {
       "type": "boolean"
     },
     "writer_id": {

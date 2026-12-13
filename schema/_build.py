@@ -54,7 +54,24 @@ STRATEGIES = [
     "highest_quality_within_cost",
 ]
 PROVENANCE = ["supplied", "defaulted", "capped", "attested"]
-ATTEMPT_OUTCOMES = ["ok", "timeout", "throttled", "server_error", "unknown"]
+ATTEMPT_OUTCOMES = [
+    "ok",
+    "timeout",
+    "throttled",
+    "server_error",
+    "client_error",
+    "model_mismatch",
+    "stream_dropped",
+    "unknown",
+]
+# Status and code of what the caller received after dispatch (ADR 0014, item 9).
+RESULT_CODES = [
+    "E_ALL_UNAVAILABLE",
+    "E_DEADLINE",
+    "E_MODEL_MISMATCH",
+    "E_PROVIDER_REJECTED",
+    "E_STREAM_INTERRUPTED",
+]
 PIN_STATES = ["none", "honored", "broken", "expired"]
 HINT_STATES = [
     "none",
@@ -446,6 +463,10 @@ DECISION = doc(
                     "max_tokens": {"oneOf": [POSINT, {"type": "null"}]},
                     "model_hint": {"oneOf": [NONEMPTY, {"type": "null"}]},
                     "attester": {"oneOf": [ID, {"type": "null"}]},
+                    "capabilities": {
+                        **arr({"enum": CAPABILITIES}, unique=True),
+                        "description": "Capabilities the body's structure needs, never its content",
+                    },
                 },
                 ["headers", "estimated_input_tokens", "max_tokens", "model_hint", "attester"],
                 description="The routing inputs, never content. Enough to replay the decision.",
@@ -456,9 +477,24 @@ DECISION = doc(
                 "description": "The engine would have dispatched, but the hold lost a race to a "
                 "concurrent request between snapshot and reservation. Refused with 402.",
             },
+            "rate_limited": {
+                "type": "boolean",
+                "description": "The engine would have dispatched, but the tenant's rate limit "
+                "was reached. Refused with 429.",
+            },
+            "observe_dispatch": {
+                "oneOf": [ID, {"type": "null"}],
+                "description": "Observe mode: the catalog model the caller named, which served "
+                "the request whatever the decision says (P9).",
+            },
             "state_snapshot": obj(
                 {
                     "clock": DATETIME,
+                    "fail_open": {
+                        "type": "boolean",
+                        "description": "The state store was unavailable and the tenant declares "
+                        "fail-open, so no budget was read or reserved.",
+                    },
                     "budget_remaining": {
                         "oneOf": [MONEY, {"type": "null"}],
                         "description": "null when the tenant has no budget, so spend is unlimited",
@@ -570,6 +606,22 @@ OUTCOME = doc(
             "cost": cost_block,
             "pin_after": {"oneOf": [ID, {"type": "null"}]},
             "synthesized": {"type": "boolean"},
+            "result": {
+                "oneOf": [
+                    {"type": "null"},
+                    obj(
+                        {"status": {"enum": [502, 503, 504]}, "code": {"enum": RESULT_CODES}},
+                        ["status", "code"],
+                    ),
+                ],
+                "description": "null when served. Otherwise what the caller received.",
+            },
+            "price_stale": {
+                "type": "boolean",
+                "description": "A price used to settle this request is older than "
+                "defaults.price_staleness_days.",
+            },
+            "streamed": {"type": "boolean"},
             **chain,
         },
         [

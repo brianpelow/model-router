@@ -57,6 +57,7 @@ def inputs_from_record(record: dict) -> tuple[Request, Snapshot]:
         max_tokens=r["max_tokens"],
         model_hint=r["model_hint"],
         attester=r["attester"],
+        capabilities=frozenset(r.get("capabilities", ())),
     )
     snapshot = Snapshot(
         clock=parse_instant(s["clock"]),
@@ -66,6 +67,7 @@ def inputs_from_record(record: dict) -> tuple[Request, Snapshot]:
         blocked_models=frozenset(s.get("blocked_models", ())),
         disabled_tenants=frozenset(s.get("disabled_tenants", ())),
         downgrade=Downgrade(dg["rule_id"], dg["overage_remaining"]) if dg else None,
+        fail_open=bool(s.get("fail_open", False)),
     )
     return request, snapshot
 
@@ -110,20 +112,26 @@ def replay(record: dict, policy_doc: dict, catalog_doc: dict) -> ReplayResult:
     diffs: list[str] = []
     if record.get("record_sha256") != record_hash(record):
         diffs.append("record_sha256: the record does not match its own hash")
+    # Runtime refusals replace a decision the engine would have dispatched: a hold that lost
+    # a race (ADR 0013, item 4) or a rate limit (ADR 0014). The record must show the
+    # engine's decision with the refusal the pipeline returned instead.
     conflict = bool(record.get("reservation_conflict"))
+    limited = bool(record.get("rate_limited"))
+    if conflict and decision.refusal is not None:
+        diffs.append("reservation_conflict: recorded, but the replayed decision refuses")
     if conflict:
-        # The engine dispatched; the hold then lost a race (ADR 0013, item 4). The record
-        # must show the engine's decision with the 402 the pipeline returned instead.
-        if decision.refusal is not None:
-            diffs.append("reservation_conflict: recorded, but the replayed decision refuses")
         now["refusal"] = {"status": 402, "code": "E_BUDGET"}
+    elif limited and decision.refusal is None:
+        now["refusal"] = {"status": 429, "code": "E_RATE_LIMITED"}
     diffs += [
         f"{key}: recorded {record.get(key)!r}, replayed {now[key]!r}"
         for key in COMPARED
         if record.get(key, False if key == "downgraded" else None) != now[key]
     ]
     reservation = record.get("reservation")
-    expects_hold = decision.refusal is None and not conflict
+    # Observe mode and fail-open reserve nothing (P9, section 6.3).
+    unreserved = decision.mode == "observe" or snapshot.fail_open
+    expects_hold = decision.refusal is None and not conflict and not limited and not unreserved
     if expects_hold and reservation is None:
         diffs.append("reservation: missing, but the replayed decision dispatches")
     elif not expects_hold and reservation is not None:

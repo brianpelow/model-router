@@ -106,7 +106,7 @@ def test_records_carry_routing_inputs_never_content():
     text = json.dumps(rec)
     assert "secret" not in text and "Authorization" not in text
     assert set(rec["request"]) == {"headers", "estimated_input_tokens", "max_tokens",
-                                   "model_hint", "attester"}  # fmt: skip
+                                   "model_hint", "attester", "capabilities"}  # fmt: skip
 
 
 @pytest.mark.requirement("CHAIN-TAMPER", "THR-EVIDENCE-TAMPER")

@@ -12,6 +12,12 @@ dependencies = [
     "pyyaml>=6.0",
 ]
 
+[project.optional-dependencies]
+# The core library needs only the two dependencies above (P6). Ingress and provider
+# transports are optional, so an adopter can embed the engine behind its own gateway.
+server = ["fastapi>=0.115", "httpx>=0.27", "uvicorn>=0.30"]
+bedrock = ["boto3>=1.35"]
+
 [project.scripts]
 router = "model_router.cli:main"
 
@@ -21,6 +27,8 @@ Framework = "https://github.com/brianpelow/model-router/blob/main/docs/framework
 
 [dependency-groups]
 dev = [
+    "fastapi>=0.115",
+    "httpx>=0.27",
     "hypothesis>=6.173.2",
     "jsonschema>=4.23",
     "pytest>=8.3",

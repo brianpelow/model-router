@@ -305,6 +305,12 @@ def _decide_rule(
     budget: float,
 ) -> Decision:
     """Steps 5 to 9 for one rule, spending against the given budget."""
+    if request.capabilities - rule.capabilities_required:
+        # The body's structure needs these capabilities (ADR 0014, item 2). They join the
+        # rule's own, so E_CAPABILITY removes any model that could not serve the request.
+        rule = replace(
+            rule, capabilities_required=rule.capabilities_required | request.capabilities
+        )
     tenant = policy.tenants[request.tenant]
     data_class = attributes["data_class"][0]
     max_tokens = attributes["max_tokens"][0]

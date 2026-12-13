@@ -137,6 +137,20 @@
               "type": "null"
             }
           ]
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "streaming",
+              "tools",
+              "json_mode",
+              "vision",
+              "reasoning"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Capabilities the body's structure needs, never its content"
         }
       },
       "additionalProperties": false,
@@ -156,12 +170,32 @@
       "type": "boolean",
       "description": "The engine would have dispatched, but the hold lost a race to a concurrent request between snapshot and reservation. Refused with 402."
     },
+    "rate_limited": {
+      "type": "boolean",
+      "description": "The engine would have dispatched, but the tenant's rate limit was reached. Refused with 429."
+    },
+    "observe_dispatch": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Observe mode: the catalog model the caller named, which served the request whatever the decision says (P9)."
+    },
     "state_snapshot": {
       "type": "object",
       "properties": {
         "clock": {
           "type": "string",
           "format": "date-time"
+        },
+        "fail_open": {
+          "type": "boolean",
+          "description": "The state store was unavailable and the tenant declares fail-open, so no budget was read or reserved."
         },
         "budget_remaining": {
           "oneOf": [

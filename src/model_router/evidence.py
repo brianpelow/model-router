@@ -52,6 +52,7 @@ def request_block(request: Request) -> dict:
         "max_tokens": request.max_tokens,
         "model_hint": request.model_hint,
         "attester": request.attester,
+        "capabilities": sorted(request.capabilities),
     }
 
 
@@ -71,6 +72,7 @@ def snapshot_block(snapshot: Snapshot) -> dict:
         "downgrade": (
             {"rule_id": dg.rule_id, "overage_remaining": dg.overage_remaining} if dg else None
         ),
+        "fail_open": snapshot.fail_open,
     }
 
 
@@ -137,6 +139,8 @@ def decision_record(
     span_id: str,
     reservation: dict | None,
     reservation_conflict: bool = False,
+    rate_limited: bool = False,
+    observe_dispatch: str | None = None,
 ) -> dict:
     """Section 3.4. Written before dispatch, or as the only record of a refusal.
 
@@ -183,6 +187,10 @@ def decision_record(
         record["reservation"] = reservation
     if reservation_conflict:
         record["reservation_conflict"] = True
+    if rate_limited:
+        record["rate_limited"] = True
+    if decision.mode == "observe":
+        record["observe_dispatch"] = observe_dispatch
     return record
 
 
@@ -218,9 +226,14 @@ def outcome_record(
     settlement: Settlement,
     pin_after: str | None,
     synthesized: bool = False,
+    result: tuple[int, str] | None = None,
+    price_stale: bool = False,
+    streamed: bool = False,
 ) -> dict:
     """Section 3.4. Written after dispatch, linked by decision_id."""
     served = next((a for a in attempts if a.model == served_by and a.outcome == "ok"), None)
+    mismatch = next((a for a in attempts if a.outcome == "model_mismatch"), None)
+    reported = served or mismatch
     cost = {
         "reserved": settlement.reserved,
         "actual": settlement.actual,
@@ -245,7 +258,7 @@ def outcome_record(
             for a in attempts
         ],
         "served_by": served_by,
-        "provider_reported_model": served.provider_reported_model if served else None,
+        "provider_reported_model": reported.provider_reported_model if reported else None,
         "delegated_selection": delegated_selection,
         "usage": {
             "input_tokens": sum(a.input_tokens for a in attempts),
@@ -254,6 +267,9 @@ def outcome_record(
         "cost": cost,
         "pin_after": pin_after,
         "synthesized": synthesized,
+        "result": {"status": result[0], "code": result[1]} if result else None,
+        "price_stale": price_stale,
+        "streamed": streamed,
     }
 
 

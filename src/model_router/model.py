@@ -192,6 +192,47 @@ class Tenant:
     review_by: date | None = None
     content_capture: bool = False
     budgets: tuple[Budget, ...] = ()
+    requests_per_minute: int | None = None
+    tokens_per_minute: int | None = None
+    retry_budget: float = 0.2
+    fail_open_cap: int | None = None
+
+
+RETRYABLE = frozenset({"timeout", "throttled", "server_error"})
+
+
+@dataclass(frozen=True)
+class Fallback:
+    """Dispatch limits for a rule (section 6.4). Documented defaults in ADR 0014."""
+
+    max_attempts: int = 1
+    retry_on: frozenset[str] = RETRYABLE
+    per_attempt_timeout_ms: int | None = None
+    total_deadline_ms: int = 120_000
+    ttft_timeout_ms: int = 15_000
+
+    def merged(self, d: dict[str, Any] | None) -> Fallback:
+        d = d or {}
+        return Fallback(
+            max_attempts=int(d.get("max_attempts", self.max_attempts)),
+            retry_on=frozenset(d["retry_on"]) if "retry_on" in d else self.retry_on,
+            per_attempt_timeout_ms=d.get("per_attempt_timeout_ms", self.per_attempt_timeout_ms),
+            total_deadline_ms=int(d.get("total_deadline_ms", self.total_deadline_ms)),
+            ttft_timeout_ms=int(d.get("ttft_timeout_ms", self.ttft_timeout_ms)),
+        )
+
+
+@dataclass(frozen=True)
+class RetrySettings:
+    backoff_base_ms: int = 200
+    backoff_max_ms: int = 5_000
+
+
+@dataclass(frozen=True)
+class BreakerSettings:
+    error_rate_threshold: float = 0.5
+    window_seconds: int = 30
+    min_requests: int = 10
 
 
 @dataclass(frozen=True)
@@ -206,6 +247,7 @@ class Rule:
     capabilities_required: frozenset[str] = frozenset()
     affinity: str = "none"
     max_attempts: int | None = None
+    fallback: Fallback | None = None
 
 
 @dataclass(frozen=True)
@@ -219,6 +261,16 @@ class Policy:
     tenants: dict[str, Tenant]
     rules: tuple[Rule, ...]
     raw: dict[str, Any] = field(repr=False, compare=False, default_factory=dict)
+    default_fallback: Fallback = Fallback()
+    retry: RetrySettings = RetrySettings()
+    breaker: BreakerSettings = BreakerSettings()
+    max_request_bytes: int = 1_048_576
+    price_staleness_days: int = 30
+    control_plane_cache_seconds: int = 60
+
+    def fallback_for(self, rule_id: str | None) -> Fallback:
+        rule = next((r for r in self.rules if r.id == rule_id), None)
+        return rule.fallback if rule is not None and rule.fallback else self.default_fallback
 
     def class_rank(self, name: str) -> int:
         return self.data_classes.index(name)
@@ -266,7 +318,12 @@ class Policy:
                     )
                     for b in t.get("budgets", ())
                 ),
+                requests_per_minute=(t.get("rate_limits") or {}).get("requests_per_minute"),
+                tokens_per_minute=(t.get("rate_limits") or {}).get("tokens_per_minute"),
+                retry_budget=float(t.get("retry_budget", 0.2)),
+                fail_open_cap=t.get("fail_open_cap"),
             )
+        default_fallback = Fallback().merged(defaults.get("fallback"))
         rules = []
         for r in d["rules"]:
             c = r.get("constraints", {}) or {}
@@ -283,6 +340,7 @@ class Policy:
                     capabilities_required=frozenset(c.get("capabilities_required", ())),
                     affinity=r.get("affinity", "none"),
                     max_attempts=fb.get("max_attempts"),
+                    fallback=default_fallback.merged(fb) if fb else None,
                 )
             )
         default_fb = defaults.get("fallback") or {}
@@ -296,6 +354,12 @@ class Policy:
             tenants=tenants,
             rules=tuple(rules),
             raw=d,
+            default_fallback=default_fallback,
+            retry=RetrySettings(**(defaults.get("retry") or {})),
+            breaker=BreakerSettings(**(defaults.get("breaker") or {})),
+            max_request_bytes=int(defaults["max_request_bytes"]),
+            price_staleness_days=int(defaults["price_staleness_days"]),
+            control_plane_cache_seconds=int(defaults.get("control_plane_cache_seconds", 60)),
         )
 
 
@@ -309,6 +373,9 @@ class Request:
     max_tokens: int | None = None
     model_hint: str | None = None
     attester: str | None = None
+    # Capabilities the request body's structure needs (tools, json_mode, vision, streaming).
+    # Structure, never content (P7, ADR 0014 item 2).
+    capabilities: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -336,6 +403,8 @@ class Snapshot:
     blocked_models: frozenset[str] = frozenset()
     disabled_tenants: frozenset[str] = frozenset()
     downgrade: Downgrade | None = None
+    # The state store was unavailable and the tenant declares fail-open (section 6.3).
+    fail_open: bool = False
 
     @property
     def utc_date(self) -> date:

@@ -22,7 +22,11 @@ Build context for anyone, human or agent, working in this repository. It changes
 
 Filter codes, in the order filters apply: `E_STATUS`, `E_DATA_CLASS`, `E_RESIDENCY`, `E_CAPABILITY`, `E_CONTEXT`, `E_COST_CEILING`, `E_QUALITY_FLOOR`, `E_CIRCUIT_OPEN`, `E_BUDGET`.
 
-Refusal codes: `E_ENTITLEMENT`, `E_UNDECLARED_ATTRIBUTE`, `E_BAD_HEADER` (400), `E_BUDGET` (402), `E_NO_ELIGIBLE` (422), `E_RATE_LIMITED` (429), `E_ALL_UNAVAILABLE`, `E_EVIDENCE_UNAVAILABLE` (503), `E_DEADLINE` (504).
+Refusal codes: `E_ENTITLEMENT`, `E_UNDECLARED_ATTRIBUTE`, `E_BAD_HEADER`, `E_BAD_REQUEST` (400), `E_UNAUTHENTICATED` (401), `E_BUDGET` (402), `E_NO_ELIGIBLE` (422), `E_RATE_LIMITED` (429), `E_ALL_UNAVAILABLE`, `E_EVIDENCE_UNAVAILABLE`, `E_STATE_UNAVAILABLE` (503), `E_DEADLINE` (504).
+
+Failure codes after dispatch: `E_PROVIDER_REJECTED`, `E_MODEL_MISMATCH`, `E_STREAM_INTERRUPTED` (502), plus `E_ALL_UNAVAILABLE` and `E_DEADLINE` above.
+
+The core imports no provider SDK and no web framework (P6). FastAPI and httpx are confined to `server.py` and `adapters/openai_compatible.py`, behind the `server` extra, and a test enforces it.
 
 ## Rules for changes
 
@@ -55,5 +59,7 @@ python3 .github/scripts/check_repo.py   # repository guard
 | 1 | `uv run pytest` | Schemas validate every example, negative cases fire, fixtures are well formed and cover every reason code, strategy, pin and hint state, and every refusal status the engine decides |
 | 2 | `uv run pytest` | The engine reproduces every golden fixture, property tests hold P1, P2, P3 and P8, the import contract passes, every lint rule and widening trigger has a test that proves it fires, and every requirement verified in batches 1 and 2 has a test that names it |
 | 3 | `uv run pytest` | 1,000 generated decisions replay exactly, every tamper attack is detected, no dispatch happens without a durable decision record, concurrent reservations cannot overspend, and every requirement verified in batches 1 to 3 has a test that names it |
+| 4a | `uv run pytest` | Each adapter passes its contract tests against fakes. Retries, deadlines, breakers, retry budgets, rate limits, observe mode, fail-closed state and streaming produce the expected codes and records, and every record they write replays. The core imports no SDK |
+| 4b | `uv run pytest` | The fault-injection suite in framework section 13 produces the expected codes and records, and every requirement verified in batches 1 to 4 has a test that names it |
 
 Later batches add their rows here as they start.

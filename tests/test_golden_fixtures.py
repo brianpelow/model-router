@@ -1,7 +1,7 @@
 """Batch 1 acceptance: golden fixtures are well formed and cover the decision space.
 
-These tests check the fixtures themselves, not an engine. The engine arrives in
-batch 2, and tests/test_engine_golden.py will then run every fixture through it.
+These tests check the fixtures themselves, not the engine.
+tests/test_engine_golden.py runs every fixture through the engine.
 Structural checks here catch a fixture that could never pass: an unknown model,
 a requirement ID that does not exist, a refusal with a ranked list, and so on.
 """
@@ -184,7 +184,3 @@ def test_hand_computed_hold_matches_conventions():
 
         expected = max(worst(m) for m in exp["ranked"]) * attempts
         assert exp["hold"] == pytest.approx(expected, abs=1e-9), fx["id"]
-
-
-def test_engine_reproduces_every_fixture():
-    pytest.importorskip("model_router.engine", reason="the engine arrives in batch 2")

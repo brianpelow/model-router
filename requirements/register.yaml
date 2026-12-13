@@ -1,7 +1,7 @@
 schema_version: '1.0'
 framework: '1.2'
-note: Register for framework v1.2. Batch 1 checks that every ID a fixture or test cites exists
-  here. From batch 2, CI fails if an ID whose verified_in batch has shipped has no test.
+note: Register for framework v1.2. Batch 1 checks that every ID a fixture or test cites exists here. From
+  batch 2, CI fails if an ID whose verified_in batch has shipped has no test.
 requirements:
 - id: P1
   section: '2'
@@ -504,3 +504,8 @@ requirements:
   requirement: 'Limits are inclusive: cost equal to a ceiling or balance, and input plus output equal
     to the context window, pass. A pin expires only when idle time exceeds the limit.'
   verified_in: '2'
+- id: BUDGET-DOWNGRADE
+  section: 3.2, ADR 0011
+  requirement: A budget with on_exhaust downgrade routes to its downgrade rule until overage_limit is
+    spent, then rejects.
+  verified_in: '3'

@@ -147,6 +147,11 @@ model_entry = obj(
         "price": price,
         "status": {"enum": ["active", "deprecated", "blocked"]},
         "retire_after": DATE,
+        "family": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$",
+            "description": "Tokenizer family, used by simulate to convert token counts (ADR 0012)",
+        },
         "owner": NONEMPTY,
         "risk_tier": NONEMPTY,
         "approval_ref": NONEMPTY,
@@ -434,11 +439,34 @@ DECISION = doc(
                 },
                 ["commit"],
             ),
+            "request": obj(
+                {
+                    "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+                    "estimated_input_tokens": {"type": "integer", "minimum": 0},
+                    "max_tokens": {"oneOf": [POSINT, {"type": "null"}]},
+                    "model_hint": {"oneOf": [NONEMPTY, {"type": "null"}]},
+                    "attester": {"oneOf": [ID, {"type": "null"}]},
+                },
+                ["headers", "estimated_input_tokens", "max_tokens", "model_hint", "attester"],
+                description="The routing inputs, never content. Enough to replay the decision.",
+            ),
+            "downgraded": {"type": "boolean"},
             "state_snapshot": obj(
                 {
                     "clock": DATETIME,
                     "budget_remaining": MONEY,
                     "breakers_open": arr(ID, unique=True),
+                    "blocked_models": arr(ID, unique=True),
+                    "disabled_tenants": arr(ID, unique=True),
+                    "downgrade": {
+                        "oneOf": [
+                            {"type": "null"},
+                            obj(
+                                {"rule_id": ID, "overage_remaining": MONEY},
+                                ["rule_id", "overage_remaining"],
+                            ),
+                        ]
+                    },
                     "session_pin": {
                         "oneOf": [
                             {"type": "null"},
@@ -495,6 +523,7 @@ DECISION = doc(
             "pin",
             "hint",
             "refusal",
+            "request",
             "trace_id",
             "span_id",
             *chain_required,

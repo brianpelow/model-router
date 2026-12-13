@@ -92,6 +92,7 @@ class Model:
     retire_after: date | None = None
     quality_evidence: str | None = None
     evaluated_on: date | None = None
+    family: str | None = None
 
     @property
     def quality_rank(self) -> int:
@@ -140,6 +141,7 @@ class Model:
             retire_after=_date(d.get("retire_after")),
             quality_evidence=d.get("quality_evidence"),
             evaluated_on=_date(d.get("evaluated_on")),
+            family=d.get("family"),
         )
 
 
@@ -165,6 +167,16 @@ class Attribute:
 
 
 @dataclass(frozen=True)
+class Budget:
+    period: str
+    limit: float
+    on_exhaust: str
+    warn_at: float | None = None
+    downgrade_rule: str | None = None
+    overage_limit: float | None = None
+
+
+@dataclass(frozen=True)
 class Tenant:
     id: str
     task_types: frozenset[str]
@@ -174,6 +186,7 @@ class Tenant:
     fail_mode: str
     review_by: date | None = None
     content_capture: bool = False
+    budgets: tuple[Budget, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -232,6 +245,17 @@ class Policy:
                 fail_mode=t["fail_mode"],
                 review_by=_date(t.get("review_by")),
                 content_capture=bool(t.get("content_capture", False)),
+                budgets=tuple(
+                    Budget(
+                        period=b["period"],
+                        limit=float(b["limit"]),
+                        on_exhaust=b["on_exhaust"],
+                        warn_at=b.get("warn_at"),
+                        downgrade_rule=b.get("downgrade_rule"),
+                        overage_limit=b.get("overage_limit"),
+                    )
+                    for b in t.get("budgets", ())
+                ),
             )
         rules = []
         for r in d["rules"]:
@@ -284,6 +308,14 @@ class SessionPin:
 
 
 @dataclass(frozen=True)
+class Downgrade:
+    """Present when the binding budget is exhausted and allows a downgrade (ADR 0012)."""
+
+    rule_id: str
+    overage_remaining: float
+
+
+@dataclass(frozen=True)
 class Snapshot:
     """Runtime state captured before deciding. Written into the decision record (P1)."""
 
@@ -293,6 +325,7 @@ class Snapshot:
     session_pin: SessionPin | None = None
     blocked_models: frozenset[str] = frozenset()
     disabled_tenants: frozenset[str] = frozenset()
+    downgrade: Downgrade | None = None
 
     @property
     def utc_date(self) -> date:

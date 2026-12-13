@@ -509,3 +509,77 @@ requirements:
   requirement: A budget with on_exhaust downgrade routes to its downgrade rule until overage_limit is
     spent, then rejects.
   verified_in: '3'
+- id: OBS-GENAI-CONVENTIONS
+  section: 5.2, ADR 0018
+  requirement: Traces and metrics use the OpenTelemetry GenAI conventions, and every convention attribute
+    name is defined in one module.
+  verified_in: '6'
+- id: OBS-TRACE-CONTEXT
+  section: 3.4, ADR 0018
+  requirement: The router accepts a caller's traceparent, records the caller's trace id and propagates
+    the router's span through the provider adapters. An invalid traceparent starts a new trace.
+  verified_in: '6'
+- id: OBS-OFF-PATH
+  section: 5.2, ADR 0018
+  requirement: Telemetry is derived from the decision and its records, never changes a decision, and
+    an export failure or a full queue never fails or delays a request.
+  verified_in: '6'
+- id: SLO-ADDED-LATENCY
+  section: 6.1, 13, D7
+  requirement: Router-added latency is measured from request received to first dispatch, including state
+    reads, the reservation and the synced evidence append, and its p99 is under 25 ms at the default
+    load-test rate of 200 requests per second.
+  verified_in: '6'
+- id: OPS-RUNBOOKS
+  section: 6.5
+  requirement: docs/operations holds one runbook per failure mode, and every required alarm and every
+    alarm the code raises links to a runbook.
+  verified_in: '6'
+- id: DX-QUICKSTART
+  section: 10.4, 11.1, 13, D12
+  requirement: Time from a clean clone to a first routed request and record is timed in CI and stays
+    under 15 minutes.
+  verified_in: '6'
+- id: DX-CONFIG-MIGRATION
+  section: 10.1, 13
+  requirement: An application migrates to the router by configuration only, a base URL and default headers.
+  verified_in: '6'
+- id: DX-MIGRATION-GUIDE
+  section: 10.1, 10.3
+  requirement: docs/migration.md lists what changes in responses and the translation gaps for tools, JSON
+    mode and streaming, and recommends max_retries of 0 or 1.
+  verified_in: '6'
+- id: DX-TENANT-RECORDS
+  section: 10.1
+  requirement: router records --tenant shows a team its own decisions and spend without browsing the
+    evidence store.
+  verified_in: '6'
+- id: DX-HEADER-RATE
+  section: 11.3, 13.1
+  requirement: The share of supplied, defaulted and capped attributes, the R2 gate's header rate, is read
+    from decision records, observe-mode ones included.
+  verified_in: '6'
+- id: DX-SCRIPTED-FAULTS
+  section: 10.4
+  requirement: The fake adapter supports scripted faults per model (timeout, throttle, server error,
+    mid-stream cut) in the local gateway, so engineers test their own fallback handling.
+  verified_in: '6'
+- id: DX-ISSUE-TEMPLATES
+  section: 10.4
+  requirement: Issue templates cover refused and I don't know why, and lint was wrong.
+  verified_in: '6'
+- id: DOC-LAYOUT
+  section: 12.1
+  requirement: docs holds the concept guide, operations runbooks, threat model, migration guide and NIST
+    AI RMF mapping.
+  verified_in: '6'
+- id: DOC-THREAT-MODEL
+  section: 7.1, Appendix D
+  requirement: docs/threat-model.md expands each section 7.1 threat with its attack path, control, proving
+    test and residual risk, and states the residual risks in Appendix D.
+  verified_in: '6'
+- id: DOC-NIST-MAPPING
+  section: 8.3, 8.5
+  requirement: docs/nist-ai-rmf-mapping.md maps each section 8.3 control objective to the GOVERN, MAP,
+    MEASURE and MANAGE functions.
+  verified_in: '6'

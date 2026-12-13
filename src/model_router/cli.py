@@ -15,10 +15,14 @@ from pathlib import Path
 
 import yaml
 
+from .cost_export import export_rows
 from .engine import decide
+from .evidence import missing_outcomes, verify_chain
 from .explain import explain
 from .lint import ERROR, classify_change, lint
 from .model import Catalog, Policy, Request, SessionPin, Snapshot, parse_instant
+from .replay import replay
+from .simulate import TokenFactors, block_provider, simulate
 
 
 class _NoDatesLoader(yaml.SafeLoader):
@@ -159,6 +163,92 @@ def cmd_test(args) -> int:
     return 1 if failures else 0
 
 
+def load_records(path: str | Path) -> list[dict]:
+    return [
+        json.loads(line)
+        for line in Path(path).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def cmd_verify(args) -> int:
+    records = load_records(args.records)
+    manifests = [json.loads(Path(m).read_text()) for m in args.manifest or ()]
+    problems = verify_chain(records, manifests)
+    for p in problems:
+        print(f"PROBLEM sequence {p.sequence}: {p.problem}")
+    missing = missing_outcomes(records)
+    for decision_id in missing:
+        print(f"NO OUTCOME {decision_id}: reserved budget but has no outcome record")
+    print(f"{len(records)} records, {len(problems)} problem(s), {len(missing)} without outcome")
+    return 1 if problems else 0
+
+
+def cmd_replay(args) -> int:
+    policy_doc, catalog_doc = load_doc(args.policy), load_doc(args.catalog)
+    decisions = [r for r in load_records(args.records) if r["record_type"] == "decision"]
+    mismatched = 0
+    for record in decisions:
+        result = replay(record, policy_doc, catalog_doc)
+        if not result.matched:
+            mismatched += 1
+            print(f"MISMATCH {result.decision_id}")
+            for d in result.differences:
+                print(f"  {d}")
+    print(f"{len(decisions) - mismatched} of {len(decisions)} decisions replayed exactly")
+    return 1 if mismatched else 0
+
+
+def _factors(text: str | None) -> TokenFactors:
+    if not text:
+        return TokenFactors()
+    low, _, high = text.partition(":")
+    return TokenFactors(float(low), float(high))
+
+
+def cmd_simulate(args) -> int:
+    records = load_records(args.records)
+    decisions = [r for r in records if r["record_type"] == "decision"]
+    outcomes = {r["decision_id"]: r for r in records if r["record_type"] == "outcome"}
+    catalog_doc = load_doc(args.catalog)
+    if args.block_provider:
+        catalog_doc = block_provider(catalog_doc, args.block_provider)
+    report = simulate(
+        decisions,
+        outcomes,
+        Catalog.from_dict(load_doc(args.old_catalog or args.catalog)),
+        Policy.from_dict(load_doc(args.policy)),
+        Catalog.from_dict(catalog_doc),
+        _factors(args.token_factor),
+    )
+    for change in report.changed:
+        print(f"CHANGED {change.decision_id}: {change.before} -> {change.after}")
+    for decision_id in report.newly_refused:
+        print(f"UNSERVABLE {decision_id}: served before, refused under this configuration")
+    print(f"requests: {report.requests}, changed: {len(report.changed)}, "
+          f"newly unservable: {len(report.newly_refused)}")  # fmt: skip
+    print(f"actual cost: {report.actual_cost:.6f}")
+    print(
+        f"counterfactual cost: {report.counterfactual_low:.6f} to "
+        f"{report.counterfactual_high:.6f} (token conversion range applied across families)"
+    )
+    print(report.caveat)
+    return 0
+
+
+def cmd_export_cost(args) -> int:
+    records = load_records(args.records)
+    rows = export_rows(
+        [r for r in records if r["record_type"] == "decision"],
+        [r for r in records if r["record_type"] == "outcome"],
+        Catalog.from_dict(load_doc(args.catalog)),
+        tuple(args.attribution or ()),
+    )
+    for row in rows:
+        print(json.dumps(row, sort_keys=True))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="router", description="Deterministic model routing tools.")
     sub = p.add_subparsers(dest="command", required=True)
@@ -198,6 +288,30 @@ def build_parser() -> argparse.ArgumentParser:
     config(sp)
     sp.add_argument("fixtures")
     sp.set_defaults(func=cmd_test)
+
+    sp = sub.add_parser("verify", help="Verify an evidence chain, optionally against manifests.")
+    sp.add_argument("records")
+    sp.add_argument("--manifest", action="append")
+    sp.set_defaults(func=cmd_verify)
+
+    sp = sub.add_parser("replay", help="Replay recorded decisions and confirm they match.")
+    config(sp)
+    sp.add_argument("records")
+    sp.set_defaults(func=cmd_replay)
+
+    sp = sub.add_parser("simulate", help="Re-decide recorded requests under a new configuration.")
+    config(sp)
+    sp.add_argument("records")
+    sp.add_argument("--old-catalog", help="Catalog the records were made with (for families).")
+    sp.add_argument("--block-provider", help="Block every model from this provider.")
+    sp.add_argument("--token-factor", help="low:high conversion across families (0.8:1.25).")
+    sp.set_defaults(func=cmd_simulate)
+
+    sp = sub.add_parser("export-cost", help="Daily cost rows aligned to FOCUS 1.5.")
+    sp.add_argument("--catalog", required=True)
+    sp.add_argument("records")
+    sp.add_argument("--attribution", action="append", help="attribute name, repeatable")
+    sp.set_defaults(func=cmd_export_cost)
     return p
 
 

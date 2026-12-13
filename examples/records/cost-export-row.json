@@ -3,21 +3,11 @@
   "date": "2026-12-13",
   "tenant": "team-a",
   "model_id": "general-small",
-  "model_developer": "example-developer",
-  "model_family": "example-small",
-  "model_version": "v1",
-  "attribution": {
-    "cost_center": "cc-100",
-    "use_case": "incident-summaries"
-  },
-  "requests": 1840,
-  "input_tokens": 1902000,
-  "output_tokens": 431000,
-  "cache_read_tokens": 0,
-  "cache_write_tokens": 0,
-  "model_cost": 1.01425,
+  "requests": 1,
+  "input_tokens": 1000,
+  "output_tokens": 250,
+  "model_cost": 0.0005625,
   "fallback_cost": 0.0,
-  "allocated_fixed_cost": 2.31,
-  "allocated_people_cost": 0.0,
-  "currency": "USD"
+  "currency": "USD",
+  "model_developer": "bedrock"
 }

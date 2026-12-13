@@ -107,57 +107,79 @@ def test_fallback_is_recorded_and_the_session_pins_the_model_that_served():
     assert store.snapshot("t-app", "s1", CLOCK).session_pin.model == "m-medium"
 
 
-class NoReservationStore(InMemoryStateStore):
-    """A store that skips the conditional check: the bug reservations exist to prevent."""
+THREADS = 40
 
-    def reserve(self, *args, **kwargs):
+
+class SnapshotBarrierStore(InMemoryStateStore):
+    """Every request takes its snapshot before any request reserves, so every snapshot shows
+    the whole budget and the reservation is the only thing that can stop an overspend."""
+
+    def __init__(self, policy):
+        super().__init__(policy)
+        self.barrier = threading.Barrier(THREADS)
+
+    def snapshot(self, *args, **kwargs):
+        snap = super().snapshot(*args, **kwargs)
+        self.barrier.wait()
+        return snap
+
+
+class CheckFreeStore(SnapshotBarrierStore):
+    """Places real holds but skips the fits-the-budget check: the bug reservations exist to
+    prevent. Everything else is identical to the store under test."""
+
+    def reserve(self, tenant_id, amount, reservation_id, now, expires_at, overage, first_model,
+                decision_id, currency=""):  # fmt: skip
         with self._lock:
-            tenant_id, amount, reservation_id, now, expires_at = args[:5]
             tenant = self._policy.tenants[tenant_id]
-            periods = tuple((b.period, period_key(b.period, now)) for b in tenant.budgets)
-            self._holds[reservation_id] = Hold(reservation_id, tenant_id, 0.0, periods, False,
-                                               expires_at, kwargs["first_model"],
-                                               kwargs["decision_id"])  # fmt: skip
+            periods = tuple((i, period_key(b.period, now)) for i, b in enumerate(tenant.budgets))
+            self._holds[reservation_id] = Hold(reservation_id, tenant_id, amount, periods,
+                                               overage, expires_at, first_model, decision_id,
+                                               None, currency)  # fmt: skip
             return True
 
 
-def race(store_cls, threads=40):
+def race(store_cls):
     """Threads race for a budget of 1.0. Every request times out on its first model and
     falls back, and every attempt bills its worst case."""
     doc = copy.deepcopy(POLICY_DOC)
     doc["tenants"][0]["budgets"] = [{"period": "month", "limit": 1.0, "on_exhaust": "reject"}]
-    dispatcher = FakeDispatcher({"m-large": "timeout"}, output_tokens=1000, delay=0.01)
+    dispatcher = FakeDispatcher({"m-large": "timeout"}, output_tokens=1000)
     router, _, log = build(doc, dispatcher=dispatcher)
     router.store = store_cls(router.policy)
-    results, barrier = [], threading.Barrier(threads)
-
-    def worker():
-        barrier.wait()
-        results.append(router.handle(req()))
-
-    pool = [threading.Thread(target=worker) for _ in range(threads)]
+    results = []
+    pool = [threading.Thread(target=lambda: results.append(router.handle(req())))
+            for _ in range(THREADS)]  # fmt: skip
     for t in pool:
         t.start()
     for t in pool:
         t.join()
-    return results, router.store, log
+    return results, router.store, log, doc
 
 
 @pytest.mark.requirement("P4", "ALG-09", "BUDGET-CONCURRENCY")
 def test_concurrent_requests_with_fallback_cannot_exceed_the_budget():
-    results, store, log = race(InMemoryStateStore)
+    results, store, log, doc = race(SnapshotBarrierStore)
     served = [r for r in results if r.status == 200]
     refused = [r for r in results if r.status == 402]
-    assert len(served) + len(refused) == 40
+    assert len(served) + len(refused) == THREADS
     assert served and refused
     assert store.spent("t-app", "month", CLOCK) <= 1.0 + 1e-9
-    assert verify_chain(log.sink.records) == []
+    records = log.sink.records
+    assert verify_chain(records) == []
+    conflicts = [r for r in records if r.get("reservation_conflict")]
+    # Every snapshot showed the full budget, so every refusal was the reservation's doing.
+    assert len(conflicts) == len(refused)
+    for record in records:
+        if record["record_type"] == "decision":
+            assert replay(record, doc, CATALOG_DOC).matched
 
 
-def test_the_concurrency_test_fails_without_reservations():
-    """Control: the same race against a store that does not reserve overspends. Without
-    this, a passing concurrency test could mean the race never happened."""
-    _, store, _ = race(NoReservationStore)
+def test_the_concurrency_test_fails_without_the_reservation_check():
+    """Control: the same race against a store that holds but never checks overspends.
+    Without this, a passing concurrency test could mean the race never happened."""
+    results, store, _, _ = race(CheckFreeStore)
+    assert all(r.status == 200 for r in results)
     assert store.spent("t-app", "month", CLOCK) > 1.0
 
 
@@ -182,7 +204,7 @@ def test_exhausted_budget_downgrades_then_rejects_when_overage_is_spent():
 def test_an_expired_hold_settles_in_full_with_a_synthesized_outcome():
     router, store, log = build()
     decision = router.store.reserve("t-app", 0.18, "r-lost", CLOCK, CLOCK + timedelta(minutes=3),
-                                    overage=False, first_model="m-large",
+                                    overage=False, first_model="m-large", currency="USD",
                                     decision_id="00000000-0000-4000-8000-000000000999")  # fmt: skip
     assert decision
     assert reconcile_expired(store, log, CLOCK + timedelta(minutes=1)) == []

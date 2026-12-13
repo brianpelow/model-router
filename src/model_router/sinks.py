@@ -34,15 +34,35 @@ class FailingSink:
 
 
 class FileSink:
+    """Appends a canonical JSON line and fsyncs.
+
+    A failed append is rolled back to the file's previous length, so a record that was
+    never committed cannot remain in the file and its sequence number can be reused. If the
+    rollback itself fails, the sink refuses every later append, which fails closed rather
+    than leaving an uncommitted record in the chain (ADR 0013, item 3).
+    """
+
     def __init__(self, path: str | Path):
         self.path = Path(path)
+        self.poisoned = False
 
     def append(self, record: dict) -> None:
+        if self.poisoned:
+            raise SinkError("evidence file holds an uncommitted record; writer must roll epoch")
         try:
             with self.path.open("ab") as fh:
-                fh.write(canonical(record) + b"\n")
-                fh.flush()
-                os.fsync(fh.fileno())
+                start = fh.tell()
+                try:
+                    fh.write(canonical(record) + b"\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                except OSError:
+                    try:
+                        fh.truncate(start)
+                        os.fsync(fh.fileno())
+                    except OSError:
+                        self.poisoned = True
+                    raise
         except OSError as exc:
             raise SinkError(str(exc)) from exc
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -59,7 +60,10 @@ def snapshot_block(snapshot: Snapshot) -> dict:
     dg = snapshot.downgrade
     return {
         "clock": _instant(snapshot.clock),
-        "budget_remaining": snapshot.budget_remaining,
+        # JSON has no infinity; a tenant with no budget is recorded as null (ADR 0013, item 13).
+        "budget_remaining": (
+            None if math.isinf(snapshot.budget_remaining) else snapshot.budget_remaining
+        ),
         "breakers_open": sorted(snapshot.breakers_open),
         "blocked_models": sorted(snapshot.blocked_models),
         "disabled_tenants": sorted(snapshot.disabled_tenants),
@@ -95,6 +99,13 @@ class ChainWriter:
         self.sequence = sealed["sequence"] + 1
         self.head = sealed["record_sha256"]
 
+    def next_epoch(self) -> None:
+        """Start a new epoch, for example after a sink failure or a restart. The new epoch's
+        first record links to the old epoch's head, so an epoch cannot be removed or
+        replaced without breaking the link (ADR 0013, item 8)."""
+        self.chain_epoch += 1
+        self.sequence = 0
+
     def manifest(self, timestamp: str) -> dict:
         """A chain-head anchor. Published to immutable storage, it detects truncation."""
         return {
@@ -125,8 +136,13 @@ def decision_record(
     trace_id: str,
     span_id: str,
     reservation: dict | None,
+    reservation_conflict: bool = False,
 ) -> dict:
-    """Section 3.4. Written before dispatch, or as the only record of a refusal."""
+    """Section 3.4. Written before dispatch, or as the only record of a refusal.
+
+    `reservation_conflict` marks a request the engine would have dispatched but whose hold
+    lost a race to a concurrent request between snapshot and reservation (ADR 0013, item 4).
+    """
     provenance = {"commit": config.commit, "approvers": list(config.approvers)}
     if config.pull_request:
         provenance["pull_request"] = config.pull_request
@@ -140,6 +156,7 @@ def decision_record(
         "request": request_block(request),
         "attributes": {
             name: {"value": value, "provenance": prov}
+            | ({"attester": decision.attesters[name]} if name in decision.attesters else {})
             for name, (value, prov) in decision.attributes.items()
         },
         "policy_sha256": config.policy_sha256,
@@ -164,6 +181,8 @@ def decision_record(
     }
     if reservation is not None:
         record["reservation"] = reservation
+    if reservation_conflict:
+        record["reservation_conflict"] = True
     return record
 
 
@@ -182,7 +201,7 @@ class Attempt:
 class Settlement:
     reserved: float
     actual: float
-    currency: str = "USD"
+    currency: str
     price_effective_date: str | None = None
     released: float = field(init=False)
 
@@ -247,17 +266,41 @@ class ChainProblem:
     problem: str
 
 
+def latest_outcomes(records: list[dict]) -> dict[str, dict]:
+    """The outcome that stands for each decision. A real outcome supersedes a synthesized one
+    written by the expired-hold reconciler, whichever came first (ADR 0013, item 2)."""
+    out: dict[str, dict] = {}
+    for r in records:
+        if r.get("record_type") != "outcome":
+            continue
+        current = out.get(r["decision_id"])
+        if current is None or current.get("synthesized") or not r.get("synthesized"):
+            out[r["decision_id"]] = r
+    return out
+
+
+CHAIN_FIELDS = (
+    "record_type",
+    "decision_id",
+    "writer_id",
+    "chain_epoch",
+    "sequence",
+    "prev_record_sha256",
+    "record_sha256",
+)
+
+
 def missing_outcomes(records: list[dict]) -> list[str]:
     """Decision ids that reserved budget, and so may have dispatched, with no outcome record.
 
     A failed outcome write leaves the decision record standing. This is how the
     completeness check in section 8.4 finds those requests.
     """
-    reported = {r["decision_id"] for r in records if r["record_type"] == "outcome"}
+    reported = {r.get("decision_id") for r in records if r.get("record_type") == "outcome"}
     return [
         r["decision_id"]
         for r in records
-        if r["record_type"] == "decision"
+        if r.get("record_type") == "decision"
         and r.get("reservation")
         and r["decision_id"] not in reported
     ]
@@ -272,10 +315,27 @@ def verify_chain(records: list[dict], manifests: list[dict] = ()) -> list[ChainP
     problems: list[ChainProblem] = []
     by_epoch: dict[tuple[str, int], list[dict]] = {}
     for r in records:
+        missing = [k for k in CHAIN_FIELDS if k not in r]
+        if missing:
+            seq = r.get("sequence", -1)
+            problems.append(ChainProblem(seq, f"malformed record: missing {', '.join(missing)}"))
+            continue
         by_epoch.setdefault((r["writer_id"], r["chain_epoch"]), []).append(r)
-    for (_writer, _epoch), chain in sorted(by_epoch.items()):
+    heads: dict[tuple[str, int], str] = {}
+    epochs: dict[str, list[int]] = {}
+    for writer, epoch in sorted(by_epoch):
+        epochs.setdefault(writer, []).append(epoch)
+    for (writer, epoch), chain in sorted(by_epoch.items()):
         chain = sorted(chain, key=lambda r: r["sequence"])
-        prev = GENESIS
+        seen = epochs[writer]
+        if epoch == 1:
+            prev = GENESIS
+        elif epoch - 1 in seen:
+            prev = heads[(writer, epoch - 1)]
+        else:
+            if epoch != seen[0]:
+                problems.append(ChainProblem(0, f"epoch gap: epoch {epoch - 1} is missing"))
+            prev = chain[0]["prev_record_sha256"]  # the window starts here; nothing to link
         expected = 0
         for r in chain:
             seq = r["sequence"]
@@ -288,6 +348,13 @@ def verify_chain(records: list[dict], manifests: list[dict] = ()) -> list[ChainP
                 problems.append(ChainProblem(seq, "record hash does not match contents"))
             prev = r["record_sha256"]
             expected = seq + 1
+        heads[(writer, epoch)] = prev
+    if manifests:
+        anchored = {(m["writer_id"], m["chain_epoch"]) for m in manifests}
+        for writer, seen in epochs.items():
+            for epoch in seen[:-1]:  # the newest epoch may not be anchored yet
+                if (writer, epoch) not in anchored:
+                    problems.append(ChainProblem(0, f"epoch {epoch} has no manifest"))
     for m in manifests:
         chain = by_epoch.get((m["writer_id"], m["chain_epoch"]), [])
         at = next((r for r in chain if r["sequence"] == m["last_sequence"]), None)

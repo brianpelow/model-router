@@ -90,7 +90,7 @@ def test_decision_and_outcome_records_match_their_schemas():
         sealed["decision_id"], "2026-12-13T12:00:01Z",
         [Attempt("m-large", "throttled", 40, 1000, 10, 0.01575),
          Attempt("m-medium", "ok", 900, 1000, 250, 0.00675, "example.medium-v1")],
-        "m-medium", False, Settlement(d.hold, 0.0225), "m-medium",
+        "m-medium", False, Settlement(d.hold, 0.0225, "USD"), "m-medium",
     )  # fmt: skip
     _, (sealed_out,) = chain_of([out])
     assert sorted(e.message for e in OUTCOME_V.iter_errors(sealed_out)) == []

@@ -53,7 +53,7 @@ STRATEGIES = [
     "lowest_latency_eligible",
     "highest_quality_within_cost",
 ]
-PROVENANCE = ["supplied", "defaulted", "capped"]
+PROVENANCE = ["supplied", "defaulted", "capped", "attested"]
 ATTEMPT_OUTCOMES = ["ok", "timeout", "throttled", "server_error", "unknown"]
 PIN_STATES = ["none", "honored", "broken", "expired"]
 HINT_STATES = [
@@ -451,10 +451,18 @@ DECISION = doc(
                 description="The routing inputs, never content. Enough to replay the decision.",
             ),
             "downgraded": {"type": "boolean"},
+            "reservation_conflict": {
+                "type": "boolean",
+                "description": "The engine would have dispatched, but the hold lost a race to a "
+                "concurrent request between snapshot and reservation. Refused with 402.",
+            },
             "state_snapshot": obj(
                 {
                     "clock": DATETIME,
-                    "budget_remaining": MONEY,
+                    "budget_remaining": {
+                        "oneOf": [MONEY, {"type": "null"}],
+                        "description": "null when the tenant has no budget, so spend is unlimited",
+                    },
                     "breakers_open": arr(ID, unique=True),
                     "blocked_models": arr(ID, unique=True),
                     "disabled_tenants": arr(ID, unique=True),

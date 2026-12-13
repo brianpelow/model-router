@@ -64,6 +64,7 @@ class Decision:
     max_attempts: int = 1
     mode: str = "enforce"
     downgraded: bool = False
+    attesters: dict[str, str] = field(default_factory=dict)
 
     @property
     def dispatched(self) -> bool:
@@ -81,20 +82,26 @@ def _refuse(request: Request, status: int, code: str, detail: str, attributes=No
     )
 
 
-def _route_headers(headers: dict[str, str]) -> dict[str, str]:
+def _route_headers(headers: dict[str, str]) -> tuple[dict[str, str], str | None]:
     """Routing headers with case-insensitive names (ADR 0011, item 9). HTTP/2 lowercases
-    every header name, so the canonical form is restored here."""
+    every header name, so the canonical form is restored here. A header given twice under
+    different cases is returned as the duplicate, because no one value can be trusted
+    (ADR 0013, item 5)."""
     canonical = {h.lower(): h for h in KNOWN_HEADERS}
-    out = {}
-    for name, value in headers.items():
+    out: dict[str, str] = {}
+    duplicate = None
+    for name, value in sorted(headers.items()):
         low = name.lower()
         if not low.startswith("x-route-"):
             continue
         if low.startswith(ATTR_PREFIX.lower()):
-            out[ATTR_PREFIX + low[len(ATTR_PREFIX) :]] = value
+            key = ATTR_PREFIX + low[len(ATTR_PREFIX) :]
         else:
-            out[canonical.get(low, low)] = value
-    return out
+            key = canonical.get(low, low)
+        if key in out and duplicate is None:
+            duplicate = key
+        out[key] = value
+    return out, duplicate
 
 
 def _normalize(request: Request, policy: Policy, snapshot: Snapshot):
@@ -108,7 +115,9 @@ def _normalize(request: Request, policy: Policy, snapshot: Snapshot):
     if tenant is None or tenant.id in snapshot.disabled_tenants:
         return None, None, (400, "E_ENTITLEMENT", f"tenant {request.tenant!r} not entitled")
 
-    headers = _route_headers(request.headers)
+    headers, duplicate = _route_headers(request.headers)
+    if duplicate is not None:
+        return None, None, (400, "E_BAD_HEADER", f"header {duplicate!r} given more than once")
     names = sorted(headers)
 
     for name in names:
@@ -146,7 +155,13 @@ def _normalize(request: Request, policy: Policy, snapshot: Snapshot):
             return None, None, (400, "E_ENTITLEMENT", f"{attr_name} needs an attester credential")
 
     attributes["max_tokens"] = meter.capped_max_tokens(request.max_tokens, policy.max_output_tokens)
-    return attributes, {"headers": headers, "attrs": attrs}, None
+    attesters = {}
+    for attr_name in sorted(attrs):
+        attested = policy.attributes[attr_name].source == "attested"
+        attributes[attr_name] = (attrs[attr_name], "attested" if attested else "supplied")
+        if attested:
+            attesters[attr_name] = request.attester
+    return attributes, {"headers": headers, "attrs": attrs, "attesters": attesters}, None
 
 
 def _matches(rule: Rule, tenant_id: str, attributes, custom, input_tokens: int) -> bool:
@@ -247,13 +262,23 @@ def decide(request: Request, policy: Policy, catalog: Catalog, snapshot: Snapsho
     decision = _decide_rule(
         rule, request, policy, catalog, snapshot, attributes, custom, snapshot.budget_remaining
     )
+    decision = replace(decision, attesters=dict(custom["attesters"]))
     budget_refusal = decision.refusal is not None and decision.refusal.code == "E_BUDGET"
     if budget_refusal and snapshot.downgrade is not None:
-        # Budget downgrade (section 3.2, ADR 0012): the exhausted tenant routes through the
-        # downgrade rule, spending from its overage allowance instead of its budget.
+        # Budget downgrade (section 3.2, ADRs 0012 and 0013): the exhausted tenant routes
+        # through the downgrade rule, spending from its overage allowance. The matched rule's
+        # capability and quality requirements still apply, so a downgrade changes only which
+        # candidates are tried and what they may cost. If the downgrade cannot serve the
+        # request, the original budget refusal stands.
         target = next((r for r in policy.rules if r.id == snapshot.downgrade.rule_id), None)
         if target is None:
             raise ConfigError(f"downgrade rule {snapshot.downgrade.rule_id!r} is not in the policy")
+        floors = [t for t in (rule.min_quality_tier, target.min_quality_tier) if t is not None]
+        target = replace(
+            target,
+            capabilities_required=target.capabilities_required | rule.capabilities_required,
+            min_quality_tier=max(floors) if floors else None,
+        )
         downgraded = _decide_rule(
             target,
             request,
@@ -264,7 +289,8 @@ def decide(request: Request, policy: Policy, catalog: Catalog, snapshot: Snapsho
             custom,
             snapshot.downgrade.overage_remaining,
         )
-        return replace(downgraded, downgraded=True)
+        if downgraded.refusal is None:
+            return replace(downgraded, downgraded=True, attesters=decision.attesters)
     return decision
 
 

@@ -106,9 +106,18 @@ def simulate(
             report.changed.append(Change(record["decision_id"], before, after))
 
         outcome = outcomes.get(record["decision_id"])
-        if not outcome or not outcome.get("served_by"):
+        if not outcome:
             continue
-        report.actual_cost += outcome["cost"]["actual"]
+        actual = outcome["cost"]["actual"]
+        report.actual_cost += actual
+        if not outcome.get("served_by"):
+            # Billed but never served (every attempt failed, or a synthesized outcome). There
+            # is no usage to re-price, so the cost carries over unless the request would now
+            # be refused before dispatch.
+            if after["first"] is not None:
+                report.counterfactual_low += actual
+                report.counterfactual_high += actual
+            continue
         if after["first"] is None:
             report.newly_refused.append(record["decision_id"])
             continue
@@ -118,7 +127,11 @@ def simulate(
             report.counterfactual_high += outcome["cost"]["actual"]
             continue
         served = outcome["served_by"]
-        usage = outcome["usage"]
+        # Re-price only the tokens of the attempt that served. Failed attempts were made
+        # under the old ranking and say nothing about the new one (ADR 0013, item 7).
+        usage = next(
+            (a["usage"] for a in outcome["attempts"] if a["outcome"] == "ok"), outcome["usage"]
+        )
         if after["first"] == served:
             cost = _cost_at(catalog, served, usage["input_tokens"], usage["output_tokens"])
             report.counterfactual_low += cost

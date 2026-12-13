@@ -60,7 +60,9 @@ class Router:
         self.store, self.log, self.dispatch = store, log, dispatcher
         self.clock, self.new_id, self.trace_ids = clock, new_id, trace_ids
 
-    def _record(self, decision, request, snapshot, decision_id, now, reservation) -> dict:
+    def _record(
+        self, decision, request, snapshot, decision_id, now, reservation, conflict=False
+    ) -> dict:
         trace_id, span_id = self.trace_ids()
         return decision_record(
             decision,
@@ -72,6 +74,7 @@ class Router:
             trace_id,
             span_id,
             reservation,
+            conflict,
         )
 
     def handle(self, request: Request) -> Result:
@@ -91,6 +94,7 @@ class Router:
 
         # Step 9: reserve. A concurrent request may have taken the budget since the snapshot.
         reservation_id = self.new_id()
+        currency = self.catalog.models[decision.ranked[0]].price.currency
         reserved = self.store.reserve(
             request.tenant,
             decision.hold,
@@ -100,17 +104,19 @@ class Router:
             overage=decision.downgraded,
             first_model=decision.ranked[0],
             decision_id=decision_id,
+            currency=currency,
         )
         if not reserved:
             refused = replace(
                 decision, hold=None, refusal=Refusal(402, "E_BUDGET", "reservation failed")
             )
             with contextlib.suppress(SinkError):
-                self.log.write(self._record(refused, request, snapshot, decision_id, now, None))
+                self.log.write(
+                    self._record(refused, request, snapshot, decision_id, now, None, True)
+                )
             return Result(decision_id, refused, 402, refusal=refused.refusal)
 
         # Step 10: the decision record must be durable before anything is dispatched (P5).
-        currency = self.catalog.models[decision.ranked[0]].price.currency
         reservation = {
             "reservation_id": reservation_id,
             "hold": decision.hold,
@@ -136,7 +142,9 @@ class Router:
                 served = model_id
                 break
 
-        # Step 12: settle and record the outcome.
+        # Step 12: settle and record the outcome. If the expired-hold reconciler settled this
+        # hold while the call ran, settle charges only the difference, and this outcome record
+        # supersedes the synthesized one as the true-up (ADR 0013, item 2).
         actual = sum(a.cost for a in attempts)
         self.store.settle(reservation_id, actual)
         rule = next(r for r in self.policy.rules if r.id == decision.rule_id)
@@ -178,7 +186,7 @@ def reconcile_expired(store: InMemoryStateStore, log: EvidenceLog, now: datetime
             [Attempt(model=hold.first_model, outcome="unknown")],
             None,
             False,
-            Settlement(reserved=hold.amount, actual=hold.amount),
+            Settlement(reserved=hold.amount, actual=hold.amount, currency=hold.currency),
             None,
             synthesized=True,
         )

@@ -1,0 +1,506 @@
+schema_version: '1.0'
+framework: '1.1'
+note: Initial register for framework v1.1. Batch 1 checks that every ID a fixture or test cites exists
+  here. From batch 2, CI fails if an ID whose verified_in batch has shipped has no test.
+requirements:
+- id: P1
+  section: '2'
+  requirement: The decision is a pure function of attributes, policy, catalog and a state snapshot.
+  verified_in: '2'
+- id: P2
+  section: '2'
+  requirement: Constraints eliminate before preferences rank, and a preference never readmits an eliminated
+    model.
+  verified_in: '2'
+- id: P3
+  section: '2'
+  requirement: Fallback chooses only from the eligible, ranked set computed for the request.
+  verified_in: '2'
+- id: P4
+  section: '2'
+  requirement: Budget is reserved at worst-case cost before dispatch and settled to actual cost after.
+  verified_in: '3'
+- id: P5
+  section: '2'
+  requirement: A durable decision record is written before any request leaves for a model.
+  verified_in: '3'
+- id: P6
+  section: '2'
+  requirement: The core depends on no provider SDK and no single ingress protocol.
+  verified_in: '4'
+- id: P7
+  section: '2'
+  requirement: Routing uses declared attributes and deterministic measurements, never prompt content.
+  verified_in: '2'
+- id: P8
+  section: '2'
+  requirement: Callers can narrow, never widen. Entitlements set the ceiling and a missing class defaults
+    to the most restrictive.
+  verified_in: '2'
+- id: P9
+  section: '2'
+  requirement: Any tenant can run in observe mode, deciding and recording without enforcing.
+  verified_in: '4'
+- id: ALG-01
+  section: '4.1'
+  requirement: Authenticate the caller and resolve the tenant.
+  verified_in: '2'
+- id: ALG-02
+  section: '4.1'
+  requirement: Normalize attributes, apply defaults and check entitlements.
+  verified_in: '2'
+- id: ALG-03
+  section: '4.1'
+  requirement: Estimate input tokens and take worst-case output tokens.
+  verified_in: '2'
+- id: ALG-04
+  section: '4.1'
+  requirement: Match the first rule.
+  verified_in: '2'
+- id: ALG-05
+  section: '4.1'
+  requirement: Build the candidate set, placing an eligible session pin first.
+  verified_in: '2'
+- id: ALG-06
+  section: '4.1'
+  requirement: Apply hard filters in fixed order, one reason code per elimination.
+  verified_in: '2'
+- id: ALG-07
+  section: '4.1'
+  requirement: 'Rank survivors: eligible pin first, strategy orders the rest, ties on id.'
+  verified_in: '2'
+- id: ALG-08
+  section: '4.1'
+  requirement: Refuse with the status the refusal rules define when nothing survives.
+  verified_in: '2'
+- id: ALG-09
+  section: '4.1'
+  requirement: Reserve the hold with a conditional write, refusing with E_BUDGET if it fails.
+  verified_in: '3'
+- id: ALG-10
+  section: '4.1'
+  requirement: Append and sync the decision record, refusing if the append fails.
+  verified_in: '3'
+- id: ALG-11
+  section: '4.1'
+  requirement: Dispatch under the retry rules, within the ranked set.
+  verified_in: '4'
+- id: ALG-12
+  section: '4.1'
+  requirement: Settle cost, release the reservation, write the outcome record and return the decision
+    id and model.
+  verified_in: '3'
+- id: E_STATUS
+  section: Appendix B
+  requirement: Blocked, or past retire_after.
+  verified_in: '2'
+- id: E_DATA_CLASS
+  section: Appendix B
+  requirement: Request class not in data_classes_allowed.
+  verified_in: '2'
+- id: E_RESIDENCY
+  section: Appendix B
+  requirement: Model residency not within the tenant's residency.
+  verified_in: '2'
+- id: E_CAPABILITY
+  section: Appendix B
+  requirement: A capability the rule requires is missing.
+  verified_in: '2'
+- id: E_CONTEXT
+  section: Appendix B
+  requirement: Input plus worst-case output exceeds the context window.
+  verified_in: '2'
+- id: E_COST_CEILING
+  section: Appendix B
+  requirement: Worst-case cost exceeds max_cost_per_request.
+  verified_in: '2'
+- id: E_QUALITY_FLOOR
+  section: Appendix B
+  requirement: Below min_quality_tier, with unevaluated lowest.
+  verified_in: '2'
+- id: E_CIRCUIT_OPEN
+  section: Appendix B
+  requirement: Breaker open in the state snapshot.
+  verified_in: '2'
+- id: E_BUDGET
+  section: Appendix B
+  requirement: Worst-case cost exceeds the snapshot balance, or the reservation fails.
+  verified_in: '2'
+- id: FILTER-ORDER
+  section: Appendix B
+  requirement: Filters apply in the Appendix B order, and each eliminated model carries the first code
+    it fails, listed in candidate order.
+  verified_in: '2'
+- id: STRAT-ORDERED
+  section: 4.1, ADR 0010
+  requirement: Ordered keeps the rule's candidate order.
+  verified_in: '2'
+- id: STRAT-CHEAPEST
+  section: 4.1, ADR 0010
+  requirement: Cheapest eligible ranks by worst-case cost, lowest first.
+  verified_in: '2'
+- id: STRAT-LATENCY
+  section: 4.1, ADR 0010
+  requirement: Lowest latency ranks by latency tier, 1 first.
+  verified_in: '2'
+- id: STRAT-QUALITY
+  section: 4.1, ADR 0010
+  requirement: Highest quality within cost ranks by quality tier, 5 first, unevaluated last.
+  verified_in: '2'
+- id: TIE-ID
+  section: '4.1'
+  requirement: Ties break on catalog id in lexical order.
+  verified_in: '2'
+- id: TIER-QUALITY
+  section: 3.1, ADR 0010
+  requirement: Quality tier 5 is highest, and unevaluated ranks below tier 1 and fails any quality floor.
+  verified_in: '2'
+- id: TIER-LATENCY
+  section: 3.1, ADR 0010
+  requirement: Latency tier 1 is fastest.
+  verified_in: '2'
+- id: COST-WORST-CASE
+  section: 4.1, ADR 0010
+  requirement: Worst-case cost uses the uncached input rate and worst-case output tokens.
+  verified_in: '2'
+- id: HOLD-SIZE
+  section: 4.1 step 9
+  requirement: The hold is the highest worst-case cost in the ranked set times max_attempts.
+  verified_in: '2'
+- id: REFUSAL-STATUS
+  section: 4.1 step 8, ADR 0010
+  requirement: 422 when no model passes the policy filters, 402 when every survivor fails only on budget,
+    503 otherwise.
+  verified_in: '2'
+- id: ATTR-DEFAULT-CLASS
+  section: 3.3, P8
+  requirement: A missing data class defaults to the tenant's max_data_class, marked defaulted.
+  verified_in: '2'
+- id: ATTR-DEFAULT-MAX-TOKENS
+  section: 4.1 step 3
+  requirement: A missing max_tokens defaults to the policy max_output_tokens, marked defaulted.
+  verified_in: '2'
+- id: ATTR-CAP-MAX-TOKENS
+  section: 4.1 step 3, ADR 0010
+  requirement: max_tokens above the policy limit is capped and marked capped.
+  verified_in: '2'
+- id: ATTR-ENTITLEMENT
+  section: 4.1 step 2, ADR 0010
+  requirement: A data class above, or a task type outside, the entitlement is refused with E_ENTITLEMENT.
+  verified_in: '2'
+- id: ATTR-UNDECLARED
+  section: '3.3'
+  requirement: An undeclared custom attribute is refused with E_UNDECLARED_ATTRIBUTE.
+  verified_in: '2'
+- id: ATTR-ATTESTED
+  section: '3.2'
+  requirement: An attested attribute from a caller without an attester credential is refused.
+  verified_in: '2'
+- id: PIN-FIRST
+  section: 4.1 step 7
+  requirement: An eligible session pin ranks first under every strategy.
+  verified_in: '2'
+- id: PIN-HONORED
+  section: '4.4'
+  requirement: An eligible, unexpired pin is honored.
+  verified_in: '2'
+- id: PIN-BROKEN
+  section: '4.4'
+  requirement: An ineligible pin is dropped with affinity_broken and its reason code.
+  verified_in: '2'
+- id: PIN-EXPIRY
+  section: '4.4'
+  requirement: A pin idle longer than session_idle_seconds has expired.
+  verified_in: '2'
+- id: PIN-OVER-HINT
+  section: '4.4'
+  requirement: An eligible pin outranks the body model hint.
+  verified_in: '2'
+- id: PIN-SERVED-MODEL
+  section: '4.4'
+  requirement: The pin records the catalog id that actually served, including after fallback.
+  verified_in: '4'
+- id: PIN-PROMPT-ROUTER
+  section: '4.4'
+  requirement: A pin on a prompt router target is the router's catalog id, never a member.
+  verified_in: '2'
+- id: HINT-APPLIED
+  section: '3.3'
+  requirement: Under ordered, an eligible hint goes first when no pin applies.
+  verified_in: '2'
+- id: HINT-UNKNOWN
+  section: '3.3'
+  requirement: An unknown hint is ignored and reported.
+  verified_in: '2'
+- id: HINT-ELIMINATED
+  section: '3.3'
+  requirement: A hint naming an eliminated model does not readmit it.
+  verified_in: '2'
+- id: HINT-STRATEGY
+  section: '3.3'
+  requirement: A hint has no effect under a non-ordered strategy.
+  verified_in: '2'
+- id: HINT-OVERRIDDEN
+  section: '4.4'
+  requirement: A hint that conflicts with an eligible pin is reported as overridden.
+  verified_in: '2'
+- id: DELEGATED-SELECTION
+  section: '4.6'
+  requirement: A prompt router target marks delegated_selection.
+  verified_in: '2'
+- id: ERR-400
+  section: Appendix B
+  requirement: Bad headers, undeclared attributes and entitlement violations return 400, not retryable.
+  verified_in: '2'
+- id: ERR-402
+  section: Appendix B
+  requirement: Budget exhaustion returns 402, not retryable.
+  verified_in: '2'
+- id: ERR-422
+  section: Appendix B
+  requirement: No eligible model returns 422, not retryable.
+  verified_in: '2'
+- id: ERR-429
+  section: Appendix B
+  requirement: Rate limiting returns 429 with Retry-After.
+  verified_in: '4'
+- id: ERR-503-UNAVAILABLE
+  section: Appendix B
+  requirement: All eligible providers unavailable returns 503 with Retry-After.
+  verified_in: '2'
+- id: ERR-503-EVIDENCE
+  section: Appendix B
+  requirement: A failed decision write returns 503 with Retry-After.
+  verified_in: '3'
+- id: ERR-504
+  section: Appendix B
+  requirement: Router deadline exceeded returns 504.
+  verified_in: '4'
+- id: ERR-BODY
+  section: Appendix B
+  requirement: Every response carries decision_id, and refusals carry rule, eliminations and attribute
+    provenance.
+  verified_in: '4'
+- id: LINT-SCHEMA
+  section: '4.5'
+  requirement: Schema violations fail.
+  verified_in: '2'
+- id: LINT-CATCH-ALL
+  section: '4.5'
+  requirement: A policy without a final catch-all rule fails.
+  verified_in: '2'
+- id: LINT-SHADOWED
+  section: '4.5'
+  requirement: A rule shadowed by an earlier rule fails.
+  verified_in: '2'
+- id: LINT-UNKNOWN-CANDIDATE
+  section: '4.5'
+  requirement: A candidate not in the catalog fails.
+  verified_in: '2'
+- id: LINT-NEVER-ELIGIBLE
+  section: '4.5'
+  requirement: A rule whose candidates can never be eligible fails.
+  verified_in: '2'
+- id: LINT-DUP-FALLBACK
+  section: '4.5'
+  requirement: Duplicate fallbacks fail.
+  verified_in: '2'
+- id: LINT-PRICE-STALE
+  section: '4.5'
+  requirement: Prices older than price_staleness_days, or unsourced, fail.
+  verified_in: '2'
+- id: LINT-QUALITY-EVIDENCE
+  section: '4.5'
+  requirement: A numeric quality tier without evidence fails.
+  verified_in: '2'
+- id: LINT-GOVERNANCE
+  section: '4.5'
+  requirement: A catalog entry missing owner, risk_tier or approval_ref fails.
+  verified_in: '2'
+- id: LINT-PROMPT-ROUTER
+  section: '4.5'
+  requirement: A prompt router whose limits are not the worst case of its members fails.
+  verified_in: '2'
+- id: LINT-GLOBAL-PROFILE
+  section: '4.5'
+  requirement: A global profile for a tenant with residency set fails.
+  verified_in: '2'
+- id: LINT-OBSERVE-REVIEW
+  section: '4.5'
+  requirement: An observe declaration past review_by fails.
+  verified_in: '2'
+- id: LINT-EVAL-STALE
+  section: '4.5'
+  requirement: An evaluation older than evaluation_staleness_days warns.
+  verified_in: '2'
+- id: LINT-SINGLE-PROVIDER
+  section: '4.5'
+  requirement: An eligible set that depends on one provider warns.
+  verified_in: '2'
+- id: LINT-DIFF-WIDENING
+  section: '4.5'
+  requirement: Diff classification marks any enlargement of an eligible set, budget rise or relaxation
+    as widening, and anything unclassifiable as widening.
+  verified_in: '2'
+- id: FAIL-PROVIDER
+  section: '6.3'
+  requirement: 'One provider times out or throttles: next eligible model within retry rules.'
+  verified_in: '4'
+- id: FAIL-ALL-DOWN
+  section: '6.3'
+  requirement: 'Every eligible model unavailable: 503, no constraint relaxed.'
+  verified_in: '4'
+- id: FAIL-MIDSTREAM
+  section: '6.3'
+  requirement: Mid-stream failure ends the stream, no retry after first token.
+  verified_in: '4'
+- id: FAIL-STATE-STORE
+  section: '6.3'
+  requirement: 'State store unavailable: fail closed by default.'
+  verified_in: '4'
+- id: FAIL-S3
+  section: '6.3'
+  requirement: 'S3 unavailable: buffer grows, refuse when full.'
+  verified_in: '4'
+- id: FAIL-EFS
+  section: '6.3'
+  requirement: 'EFS unavailable: refuse every request.'
+  verified_in: '4'
+- id: FAIL-CONTROL-PLANE
+  section: '6.3'
+  requirement: 'Control-plane table unreachable: refuse after the cache limit.'
+  verified_in: '4'
+- id: FAIL-TASK-KILL
+  section: '6.3'
+  requirement: 'Task killed with buffered records: lease claim with fencing, flush under the original
+    chain.'
+  verified_in: '4'
+- id: FAIL-CRASH-AFTER-DISPATCH
+  section: '6.3'
+  requirement: 'Crash after dispatch: settle in full with an unknown outcome.'
+  verified_in: '4'
+- id: FAIL-BAD-CONFIG
+  section: '6.3'
+  requirement: Invalid config rejected, last known good stays active.
+  verified_in: '4'
+- id: FAIL-PRICE-STALE
+  section: '6.3'
+  requirement: Stale prices flagged at runtime.
+  verified_in: '4'
+- id: FAIL-UNKNOWN-MODEL
+  section: '6.3'
+  requirement: 'Provider reports a model outside the catalog: fail and alarm.'
+  verified_in: '4'
+- id: REV-WIDENING
+  section: '8.2'
+  requirement: Widening changes need two approvers including the owning group, plus a simulate report.
+  verified_in: '2'
+- id: REV-NARROWING
+  section: '8.2'
+  requirement: Narrowing changes need one approver from the owning group, plus a simulate report.
+  verified_in: '2'
+- id: REV-PREFERENCE
+  section: '8.2'
+  requirement: Preference-only changes need one approver, plus a simulate report.
+  verified_in: '2'
+- id: REPLAY-EXACT
+  section: 13 batch 3
+  requirement: Replay of generated decisions matches exactly.
+  verified_in: '3'
+- id: CHAIN-TAMPER
+  section: 13 batch 3
+  requirement: A tampered or truncated chain is detected.
+  verified_in: '3'
+- id: BUDGET-CONCURRENCY
+  section: 13 batch 3
+  requirement: Concurrent requests with fallback cannot exceed a budget.
+  verified_in: '3'
+- id: SIM-BLOCK-PROVIDER
+  section: 13 batch 3
+  requirement: simulate --block-provider reports unservable requests and the cost change.
+  verified_in: '3'
+- id: THR-CLASS-SPOOF
+  section: '7.1'
+  requirement: A caller claiming a lower data class cannot widen its eligible set beyond its entitlement.
+  verified_in: '2'
+- id: THR-ATTR-STEER
+  section: '7.1'
+  requirement: Custom attributes never set data class or residency, and attested ones need an attester
+    credential.
+  verified_in: '2'
+- id: THR-OUTAGE-DOWNGRADE
+  section: '7.1'
+  requirement: Fallback stays inside the eligible set during an outage.
+  verified_in: '2'
+- id: THR-UNBOUNDED
+  section: '7.1'
+  requirement: Reservations, rate limits, retry budgets, request size and max_tokens caps bound consumption.
+  verified_in: '4'
+- id: THR-CONTENT
+  section: '7.1'
+  requirement: Evidence holds hashes and metadata, and content capture is a reviewed widening change.
+  verified_in: '3'
+- id: THR-PRIVILEGE
+  section: '7.1'
+  requirement: The router role is scoped to catalog ARNs and never forwards caller credentials.
+  verified_in: '5'
+- id: THR-SUPPLY-CHAIN-MODEL
+  section: '7.1'
+  requirement: Catalog entries need approval_ref, and IAM and egress allowlists are generated from the
+    catalog.
+  verified_in: '5'
+- id: THR-CASCADE
+  section: '7.1'
+  requirement: Retry budgets, breakers, deadlines and fail-closed behavior contain one provider's failure.
+  verified_in: '4'
+- id: THR-CONFIG-TAMPER
+  section: '7.1'
+  requirement: Only the deploy pipeline writes config, and every record carries both config hashes.
+  verified_in: '5'
+- id: THR-KILL-SWITCH
+  section: '7.1'
+  requirement: The control-plane table is read-only to the task role, and unexplained writes raise a detection.
+  verified_in: '5'
+- id: THR-EVIDENCE-TAMPER
+  section: '7.1'
+  requirement: Sequence numbers and anchored chain-head manifests expose tampering and truncation.
+  verified_in: '3'
+- id: THR-BOUNDARY-PROBE
+  section: '7.1'
+  requirement: Refusals list codes only for candidates within the tenant's entitlement.
+  verified_in: '4'
+- id: THR-EGRESS
+  section: '7.1'
+  requirement: Bedrock-only catalogs have no egress, and third-party egress passes an allowlist.
+  verified_in: '5'
+- id: THR-DEPENDENCY
+  section: '7.1'
+  requirement: Locked dependencies, SBOM, signed images with provenance verified at deploy.
+  verified_in: '5'
+- id: GATE-R1
+  section: '13.1'
+  requirement: 'R1 gate: the batch 1 walkthrough passes and a lint-clean policy over an outside catalog
+    takes under a day.'
+  verified_in: '3'
+- id: GATE-R2
+  section: '13.1'
+  requirement: 'R2 gate: first routed request within 15 minutes, and the header supplied-versus-defaulted
+    rate is read.'
+  verified_in: '6'
+- id: GATE-R3
+  section: '13.1'
+  requirement: 'R3 gate: at least three outside issues or pull requests within 90 days of R1.'
+  verified_in: '5'
+- id: PIN-OUTSIDE-RULE
+  section: 4.4, ADR 0010
+  requirement: A pin to a model the matched rule does not list is dropped as broken and never readmitted.
+  verified_in: '2'
+- id: PIN-AFFINITY-NONE
+  section: 4.4, ADR 0010
+  requirement: Under affinity none, pins are neither read nor written.
+  verified_in: '2'
+- id: BOUNDARY-INCLUSIVE
+  section: ADR 0010
+  requirement: 'Limits are inclusive: cost equal to a ceiling or balance, and input plus output equal
+    to the context window, pass. A pin expires only when idle time exceeds the limit.'
+  verified_in: '2'

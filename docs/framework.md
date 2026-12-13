@@ -2,7 +2,7 @@
 
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
-Status: Accepted. Version 1.3, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folded in ADR 0011, fourteen decisions made while building and reviewing the engine. Version 1.3 folded in ADR 0012, eight decisions made while building evidence, replay and budgets, and ADR 0013, fourteen decisions from their independent review. Version 1.4 folded in ADR 0014, fifteen decisions made while building the runtime, including six response codes and the documented runtime defaults, and ADR 0015, thirteen decisions from its independent review. Version 1.5 folds in ADR 0016, seven decisions made while building the durability path (the buffer, flusher, lease with fencing, manifests and control-plane cache), and ADR 0017, nine decisions from its independent review. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
+Status: Accepted. Version 1.6, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folded in ADR 0011, fourteen decisions made while building and reviewing the engine. Version 1.3 folded in ADR 0012, eight decisions made while building evidence, replay and budgets, and ADR 0013, fourteen decisions from their independent review. Version 1.4 folded in ADR 0014, fifteen decisions made while building the runtime, including six response codes and the documented runtime defaults, and ADR 0015, thirteen decisions from its independent review. Version 1.5 folded in ADR 0016, seven decisions made while building the durability path (the buffer, flusher, lease with fencing, manifests and control-plane cache), and ADR 0017, nine decisions from its independent review. Version 1.6 folds in ADR 0018, thirteen decisions made while building the local experience (the gateway, trace context, telemetry, the latency measurement, the load test and the timed quickstart), and ADR 0019, the decisions from its independent review. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
 
 ## Summary
 
@@ -124,7 +124,7 @@ The body's `model` field is a hint with defined behavior. If it names an eligibl
 
 Every request produces a decision record before dispatch and an outcome record after it, linked by `decision_id`. Rejected requests produce a decision record only. If the outcome write fails after dispatch, the response is still returned and `router verify` reports the decision as having no outcome. Prompt and completion text are excluded by default [D9].
 
-The decision record holds the tenant, the normalized attributes with their provenance, the attester for each attested value, `policy_sha256`, `catalog_sha256`, `config_provenance` (commit, pull request and approvers), the request block (routing headers as received, estimated input tokens, `max_tokens`, model hint and attester), the state snapshot with everything the engine read from shared state, the matched rule, every elimination with its code, the ranked list, the budget reservation and the W3C `trace_id` and `span_id`. The router accepts a caller's `traceparent` header and propagates it through the provider adapters. The outcome record holds each attempt with its outcome, latency, usage and cost, the model that served the request, the model the provider reports as having served it, the settled cost and the released reservation.
+The decision record holds the tenant, the normalized attributes with their provenance, the attester for each attested value, `policy_sha256`, `catalog_sha256`, `config_provenance` (commit, pull request and approvers), the request block (routing headers as received, estimated input tokens, `max_tokens`, model hint and attester), the state snapshot with everything the engine read from shared state, the matched rule, every elimination with its code, the ranked list, the budget reservation and the W3C `trace_id` and `span_id`. The router accepts a caller's `traceparent` header, records the caller's trace id with the router's own span id, and sends providers a `traceparent` naming the router's span. An invalid header starts a new trace and is never a reason to refuse (ADR 0018). The Bedrock adapter does not yet forward it, because the AWS SDK takes no per-call headers. The outcome record holds each attempt with its outcome, latency, usage and cost, the model that served the request, the model the provider reports as having served it, the settled cost and the released reservation.
 
 The durable commit point for P5 is a synced append to the task's buffer on EFS. A background flusher copies records in batches to the S3 evidence bucket, where Object Lock holds them. Each record carries `writer_id`, `chain_epoch`, a sequence number, the previous record's hash and its own hash. A missing sequence number shows as a gap. Writers publish chain-head manifests to the Object Lock bucket every minute, so a truncated tail or a rewritten chain is detectable against an immutable anchor.
 
@@ -240,7 +240,7 @@ flowchart TB
 | Provider adapters | Bedrock Converse, OpenAI-compatible, scripted fake | Network |
 | Evidence writer | Two-phase chained records, durable buffer, chain-head manifests | S3, EFS |
 | Config loader | Loads policy and catalog by pinned hash, keeps last known good | S3 or bundle |
-| Telemetry | Traces and metrics using the OpenTelemetry GenAI conventions | OTLP |
+| Telemetry | Traces and metrics using the OpenTelemetry GenAI conventions, derived from each request after it is recorded, sent off the request path and dropped rather than waited for when its queue is full | OTLP/HTTP |
 
 The engine and meter import nothing that performs I/O, which is what lets an adopter embed them behind an existing gateway. The OpenTelemetry GenAI conventions are still at Development status, so attribute names are isolated in one module.
 
@@ -301,7 +301,7 @@ The router adds under 25 ms at p99 and answers for both its own availability and
 |---|---|
 | Router availability: share of requests not failed by the router itself | 99.9 percent over a rolling 28 days |
 | Routed success per tenant and task type, end to end, broken down by reason code | Reported, with targets set per adopter |
-| Router-added latency, request received to first dispatch, including state reads, the reservation and the synced EFS append | p99 under 25 ms |
+| Router-added latency, from the ingress handler receiving the request to first dispatch, including authentication, parsing, state reads, the reservation and the synced EFS append (ADR 0018) | p99 under 25 ms |
 
 Replay fidelity is an invariant, not an objective. Any sampled record that fails to replay raises an alarm and is treated as a defect.
 
@@ -455,7 +455,7 @@ What the calling team gets is provider fallback, per-team cost visibility and an
 
 Migration is a base URL change plus `default_headers` in the SDK client. `docs/migration.md` lists what changes in responses and the translation gaps between the Chat Completions ingress and Bedrock Converse for tools, JSON mode and streaming. Batch 6 acceptance includes migrating one sample application by configuration change only.
 
-`router records --tenant` and a per-tenant CloudWatch dashboard let a team see its own decisions and spend without browsing the evidence bucket.
+`router records --tenant` and a per-tenant CloudWatch dashboard let a team see its own decisions and spend without browsing the evidence bucket. `router records --summary` reports how often each attribute was supplied, defaulted or capped, which is the header rate the R2 gate reads.
 
 ### 10.2 The policy author
 
@@ -510,7 +510,9 @@ README.md           what it is, quickstart, links
 schema/             JSON Schemas for catalog, policy, request, decision, outcome, cost export
 examples/           sample catalogs and policies, labeled illustrative
 src/model_router/   engine, meter, lint, adapters, ingress, server, evidence, cli
-tests/              unit, property, golden fixtures, replay, fault injection, load
+tests/              unit, property, golden fixtures, replay, fault injection, docs structure
+scripts/            the timed quickstart, the load test and the sample trace
+Dockerfile          the local gateway image, with compose.yaml
 infra/modules/      Terraform modules
 infra/examples/     composed root module and the fault-injection template
 docs/adr/           architecture decision records

@@ -597,7 +597,6 @@ OUTCOME = doc(
                     },
                     ["model", "outcome"],
                 ),
-                min_items=1,
             ),
             "served_by": {"oneOf": [ID, {"type": "null"}]},
             "provider_reported_model": {"oneOf": [NONEMPTY, {"type": "null"}]},
@@ -622,6 +621,11 @@ OUTCOME = doc(
                 "defaults.price_staleness_days.",
             },
             "streamed": {"type": "boolean"},
+            "usage_reported": {
+                "type": "boolean",
+                "description": "false when a provider reported no usage for some attempt, "
+                "which was then charged at its worst case",
+            },
             **chain,
         },
         [

@@ -121,7 +121,11 @@ def replay(record: dict, policy_doc: dict, catalog_doc: dict) -> ReplayResult:
         diffs.append("reservation_conflict: recorded, but the replayed decision refuses")
     if conflict:
         now["refusal"] = {"status": 402, "code": "E_BUDGET"}
-    elif limited and decision.refusal is None:
+    elif limited and (
+        decision.refusal is None or (decision.mode == "observe" and decision.refusal.status != 400)
+    ):
+        # Observe mode dispatches through any refusal but a 400, so a rate limit can
+        # replace one there too (ADR 0015, item 8).
         now["refusal"] = {"status": 429, "code": "E_RATE_LIMITED"}
     diffs += [
         f"{key}: recorded {record.get(key)!r}, replayed {now[key]!r}"

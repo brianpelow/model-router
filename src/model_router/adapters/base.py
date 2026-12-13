@@ -7,6 +7,7 @@ ProviderError with one of a fixed set of kinds, so retry rules are provider-neut
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -27,7 +28,9 @@ class Usage:
 class Completion:
     content: str | None
     finish_reason: str
-    usage: Usage
+    # None when the provider did not report usage. The runtime then charges the attempt's
+    # worst case, so spend is never left uncharged (ADR 0015, item 5).
+    usage: Usage | None
     provider_model: str | None = None
     tool_calls: list[dict[str, Any]] | None = None
 
@@ -43,7 +46,7 @@ class Delta:
 @dataclass(frozen=True)
 class StreamEnd:
     finish_reason: str
-    usage: Usage
+    usage: Usage | None
     provider_model: str | None = None
 
 
@@ -75,17 +78,30 @@ class Adapter(Protocol):
 def reported_model_matches(model: Model, reported: str | None) -> bool:
     """Is the model the provider says served the call one the catalog entry covers?
 
-    No report is accepted: the call was pinned by id. A dated snapshot of the catalog id
-    (`gpt-x` reported as `gpt-x-2026-01-01`) is the same model. A prompt router's report
-    must be one of its declared members, matched by id or by the tail of an ARN.
-    (ADR 0014, item 8.)
+    No report is accepted: the call was pinned by id. Otherwise the report must be the id
+    itself or a dated snapshot of it (`gpt-x-2026-01-01` or `gpt-x-20260101`), never a
+    longer name that merely starts with it. A prompt router's report must name one of its
+    declared members, by id or as a Bedrock foundation-model or inference-profile ARN.
+    (ADR 0014 item 8, ADR 0015 item 4.)
     """
     if reported is None:
         return True
     if model.kind == "prompt_router":
-        return any(
-            reported == m or reported.endswith("/" + m) or reported.endswith(":" + m)
-            for m in model.members
-        )
-    pid = model.provider_model_id
-    return reported == pid or reported.startswith(pid + "-") or reported.endswith("/" + pid)
+        return any(_same(reported, m) or _arn_of(reported, m) for m in model.members)
+    return _same(reported, model.provider_model_id)
+
+
+DATED = r"(?:-\d{4}-\d{2}-\d{2}|-\d{8})?"
+
+
+def _same(reported: str, model_id: str) -> bool:
+    return re.fullmatch(re.escape(model_id) + DATED, reported) is not None
+
+
+def _arn_of(reported: str, model_id: str) -> bool:
+    pattern = (
+        r"arn:aws[a-z-]*:bedrock:[a-z0-9-]*:\d*:(?:foundation-model|inference-profile)/"
+        + re.escape(model_id)
+        + DATED
+    )
+    return re.fullmatch(pattern, reported) is not None

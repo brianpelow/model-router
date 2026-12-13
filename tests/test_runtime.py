@@ -256,11 +256,13 @@ def test_only_one_request_holds_a_half_open_probe():
     breakers = rig.router.breakers
     breakers.record("m-large", True, 1000.0)
     breakers.record("m-large", True, 1000.0)
-    first, claimed = breakers.unavailable(1031.0)
-    second, _ = breakers.unavailable(1031.0)
-    assert claimed == {"m-large"} and "m-large" not in first and "m-large" in second
+    assert "m-large" in breakers.unavailable(1010.0)  # open
+    assert "m-large" not in breakers.unavailable(1031.0)  # half-open, probe free
+    assert breakers.claim(["m-large"], 1031.0) == ({"m-large"}, set())
+    assert "m-large" in breakers.unavailable(1031.0)
+    assert breakers.claim(["m-large"], 1031.0) == (set(), {"m-large"})
     breakers.release_probe("m-large")
-    assert breakers.unavailable(1031.0)[1] == {"m-large"}
+    assert breakers.claim(["m-large"], 1031.0) == ({"m-large"}, set())
 
 
 # ------------------------------------------------------------------ rate limits
@@ -338,8 +340,14 @@ def test_observe_mode_dispatches_even_when_enforcement_would_refuse():
 
 
 class DownStore(InMemoryStateStore):
+    """Down from the start unless `up` is set."""
+
+    up = False
+
     def snapshot(self, *args):
-        raise StateUnavailable("store down")
+        if not self.up:
+            raise StateUnavailable("store down")
+        return super().snapshot(*args)
 
 
 @pytest.mark.requirement("FAIL-STATE-STORE")
@@ -354,9 +362,14 @@ def test_a_lost_state_store_fails_closed_by_default():
 def test_a_fail_open_tenant_is_served_up_to_its_cap_and_recorded():
     doc = copy.deepcopy(POLICY_DOC)
     doc["tenants"][0].update(fail_mode="open", fail_open_cap=2)
-    rig = Rig(doc, store=DownStore(Policy.from_dict(doc)))
+    store = DownStore(Policy.from_dict(doc))
+    rig = Rig(doc, store=store)
+    assert rig.send().refusal.code == "E_STATE_UNAVAILABLE"  # never read the kill switch
+    store.up = True
+    assert rig.send().status == 200
+    store.up = False
     assert [rig.send().status for _ in range(3)] == [200, 200, 503]
-    decision = rig.records("decision")[0]
+    decision = rig.records("decision")[1]
     assert decision["state_snapshot"]["fail_open"] is True
     assert decision["state_snapshot"]["budget_remaining"] is None
     assert "reservation" not in decision
@@ -507,7 +520,7 @@ def test_a_reload_applies_to_new_requests_and_records_the_new_hashes():
 
 
 SDKS = {"fastapi", "starlette", "httpx", "boto3", "botocore", "uvicorn", "openai", "anthropic"}
-TRANSPORTS = {"server.py", "openai_compatible.py"}
+TRANSPORTS = {"server.py", "openai_compatible.py", "bedrock.py"}
 
 
 @pytest.mark.requirement("P6")

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -179,6 +180,10 @@ def create_app(
     keys: KeyStore,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> FastAPI:
+    if router.executor is None:
+        # Provider calls get a real-time limit at the attempt timeout, whatever the
+        # adapter's own transport does (ADR 0015, item 12).
+        router.executor = ThreadPoolExecutor(max_workers=64, thread_name_prefix="dispatch")
     app = FastAPI(title="model-router", docs_url=None, redoc_url=None)
 
     @app.get("/healthz")
@@ -197,14 +202,29 @@ def create_app(
         declared = http.headers.get("content-length")
         if declared is not None and declared.isdigit() and int(declared) > limit:
             return error_response(400, "E_BAD_REQUEST", detail={"limit_bytes": limit})
-        raw = await http.body()
-        if len(raw) > limit:
-            return error_response(400, "E_BAD_REQUEST", detail={"limit_bytes": limit})
+        # Read incrementally and stop past the limit, so a chunked body with no
+        # Content-Length cannot make the router buffer it all (ADR 0015, item 10).
+        chunks, size = [], 0
+        async for chunk in http.stream():
+            size += len(chunk)
+            if size > limit:
+                return error_response(400, "E_BAD_REQUEST", detail={"limit_bytes": limit})
+            chunks.append(chunk)
+        raw = b"".join(chunks)
         try:
             payload = parse_chat_completions(json.loads(raw))
         except (ValueError, BadRequest) as exc:
             return error_response(400, "E_BAD_REQUEST", detail={"reason": str(exc)[:200]})
-        headers = {k: v for k, v in http.headers.items() if k.lower().startswith("x-route-")}
+        headers = {}
+        for name, value in http.headers.items():
+            name = name.lower()
+            if not name.startswith("x-route-"):
+                continue
+            if name in headers:
+                # A repeated routing header has no single value to trust (ADR 0013 item 5,
+                # ADR 0015 item 11).
+                return error_response(400, "E_BAD_HEADER", detail={"header": name})
+            headers[name] = value
         version = headers.get("x-route-version")
         if version is not None and version != CONTRACT_VERSION:
             return error_response(400, "E_BAD_HEADER", detail={"supported": CONTRACT_VERSION})
@@ -273,7 +293,7 @@ def _dry_run(router: Router, request: RouteRequest, now: datetime) -> Response:
         snapshot = router.store.snapshot(request.tenant, session, now)
     except StateUnavailable:
         return error_response(503, "E_STATE_UNAVAILABLE", retry_after=1.0)
-    local_open, _ = router.breakers.unavailable(router.timer(), claim_probe=False)
+    local_open = router.breakers.unavailable(router.timer())
     snapshot = replace(snapshot, breakers_open=snapshot.breakers_open | local_open)
     decision = decide(request, router.policy, router.catalog, snapshot)
     body = {

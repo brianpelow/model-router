@@ -74,9 +74,13 @@ def to_body(model: Model, request: ChatRequest, stream: bool) -> dict[str, Any]:
     return body
 
 
-def _usage(raw: dict | None) -> Usage:
-    raw = raw or {}
-    return Usage(int(raw.get("prompt_tokens", 0)), int(raw.get("completion_tokens", 0)))
+def _usage(raw) -> Usage | None:
+    if not isinstance(raw, dict) or "completion_tokens" not in raw:
+        return None
+    try:
+        return Usage(int(raw.get("prompt_tokens", 0)), int(raw["completion_tokens"]))
+    except (TypeError, ValueError):
+        return None
 
 
 class OpenAICompatibleAdapter:
@@ -105,15 +109,15 @@ class OpenAICompatibleAdapter:
             data = response.json()
             choice = data["choices"][0]
             message = choice["message"]
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            return Completion(
+                content=message.get("content"),
+                finish_reason=choice.get("finish_reason") or "stop",
+                usage=_usage(data.get("usage")),
+                provider_model=data.get("model"),
+                tool_calls=message.get("tool_calls"),
+            )
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ProviderError("server_error", "malformed provider response") from exc
-        return Completion(
-            content=message.get("content"),
-            finish_reason=choice.get("finish_reason") or "stop",
-            usage=_usage(data.get("usage")),
-            provider_model=data.get("model"),
-            tool_calls=message.get("tool_calls"),
-        )
 
     def stream(
         self, model: Model, request: ChatRequest, timeout_s: float
@@ -126,7 +130,7 @@ class OpenAICompatibleAdapter:
                 if response.status_code != 200:
                     response.read()
                     raise _error(response)
-                usage, finish, reported = Usage(), "stop", None
+                usage, finish, reported = None, "stop", None
                 for line in response.iter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -136,18 +140,21 @@ class OpenAICompatibleAdapter:
                         return
                     try:
                         chunk = json.loads(payload)
-                    except ValueError as exc:
+                        reported = chunk.get("model") or reported
+                        usage = _usage(chunk.get("usage")) or usage
+                        deltas = []
+                        for choice in chunk.get("choices") or []:
+                            delta = choice.get("delta") or {}
+                            if delta.get("content") or delta.get("tool_calls"):
+                                deltas.append(Delta(delta.get("content"), delta.get("tool_calls")))
+                            if choice.get("finish_reason"):
+                                finish = choice["finish_reason"]
+                    except (ValueError, AttributeError, TypeError) as exc:
                         raise ProviderError("server_error", "malformed stream chunk") from exc
-                    reported = chunk.get("model") or reported
-                    if chunk.get("usage"):
-                        usage = _usage(chunk["usage"])
-                    for choice in chunk.get("choices") or []:
-                        delta = choice.get("delta") or {}
-                        if delta.get("content") or delta.get("tool_calls"):
-                            yield Delta(delta.get("content"), delta.get("tool_calls"))
-                        if choice.get("finish_reason"):
-                            finish = choice["finish_reason"]
-                raise ProviderError("server_error", "stream ended without [DONE]", billed=usage)
+                    yield from deltas
+                raise ProviderError(
+                    "server_error", "stream ended without [DONE]", billed=usage or Usage()
+                )
         except httpx.TimeoutException as exc:
             raise ProviderError("timeout", str(exc)) from exc
         except httpx.TransportError as exc:

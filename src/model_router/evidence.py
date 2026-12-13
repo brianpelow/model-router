@@ -203,6 +203,8 @@ class Attempt:
     output_tokens: int = 0
     cost: float = 0.0
     provider_reported_model: str | None = None
+    # False when the provider reported no usage and the attempt was charged its worst case.
+    usage_reported: bool = True
 
 
 @dataclass
@@ -269,6 +271,7 @@ def outcome_record(
         "synthesized": synthesized,
         "result": {"status": result[0], "code": result[1]} if result else None,
         "price_stale": price_stale,
+        "usage_reported": all(a.usage_reported for a in attempts),
         "streamed": streamed,
     }
 

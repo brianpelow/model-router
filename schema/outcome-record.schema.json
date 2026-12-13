@@ -80,8 +80,7 @@
           "model",
           "outcome"
         ]
-      },
-      "minItems": 1
+      }
     },
     "served_by": {
       "oneOf": [
@@ -218,6 +217,10 @@
     },
     "streamed": {
       "type": "boolean"
+    },
+    "usage_reported": {
+      "type": "boolean",
+      "description": "false when a provider reported no usage for some attempt, which was then charged at its worst case"
     },
     "writer_id": {
       "type": "string",

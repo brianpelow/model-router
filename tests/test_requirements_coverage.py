@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from conftest import GOLDEN, ROOT, load_yaml
 
-SHIPPED = {"1", "2", "3", "4"}
+SHIPPED = {"1", "2", "3", "4", "6"}
 REGISTER = load_yaml(ROOT / "requirements" / "register.yaml")["requirements"]
 MARKER = re.compile(r"requirement\(([^)]*)\)")
 

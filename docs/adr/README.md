@@ -22,3 +22,4 @@ Each ADR records one decision: its context, what was chosen, the alternatives an
 | [0016](0016-decisions-made-while-building-the-durability-path.md) | Decisions made while building the durability path | Accepted with framework v1.5 |
 | [0017](0017-decisions-from-the-batch-4b-review.md) | Decisions from the independent review of batch 4b | Accepted with framework v1.5 |
 | [0018](0018-decisions-made-while-building-the-local-experience.md) | Decisions made while building the local experience | Accepted with framework v1.6 |
+| [0019](0019-decisions-from-the-batch-6-review.md) | Decisions from the independent review of batch 6 | Accepted with framework v1.6 |

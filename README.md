@@ -4,11 +4,11 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Status: building R1](https://img.shields.io/badge/status-building%20R1-orange.svg)](ROADMAP.md)
-[![Framework v1.1](https://img.shields.io/badge/framework-v1.1-informational.svg)](docs/framework.md)
+[![Framework v1.2](https://img.shields.io/badge/framework-v1.2-informational.svg)](docs/framework.md)
 
 `model-router` sits between your applications and the models they call. For every request it decides which model may serve it, which one should, and what that cost, and it writes a record anyone can replay to get the same answer.
 
-> **Status, December 2026.** The design was accepted after an independent review ([framework](docs/framework.md), [review history](docs/design/review-history.md)). Nothing is installable yet. Batch 1, the schemas and golden decision fixtures, is in [`schema/`](schema/) and [`tests/golden/`](tests/golden/). Until R1 ships, everything under "Planned interface" below is the interface the framework specifies, not working software. The central claim is tested first: if decisions can't be replayed exactly, the build stops for a redesign. Maintained by [brianpelow](https://github.com/brianpelow), who owns the schemas, ADR approval and releases.
+> **Status, December 2026.** The design was accepted after an independent review ([framework](docs/framework.md), [review history](docs/design/review-history.md)). Nothing is published to a package index yet. The decision engine and the `router lint`, `diff`, `explain` and `test` commands run from source today (below). R1 completes in batch 3 with `replay` and `simulate`. Everything under "Planned interface" below is the gateway the framework specifies, not working software yet. The central claim is tested first: if decisions can't be replayed exactly, the build stops for a redesign. Maintained by [brianpelow](https://github.com/brianpelow), who owns the schemas, ADR approval and releases.
 >
 > **What helps most now:** read the framework and open an issue on anything you wouldn't approve, or volunteer for the batch 1 walkthrough (author a policy against the schemas before the engine exists). Watch the repo to get R1.
 
@@ -38,6 +38,20 @@ flowchart LR
 ```
 
 Constraints remove models, a strategy ranks what's left, and fallback never leaves the eligible set. An outage is never a reason to send restricted data to a model that wasn't approved for it. If the router can't write its record, the request doesn't go out, and a refused request comes back with a reason code for every model that was ruled out.
+
+## Try the engine from source
+
+```bash
+git clone https://github.com/brianpelow/model-router && cd model-router
+uv sync
+uv run router explain --policy tests/golden/policy.yaml --catalog tests/golden/catalog.yaml \
+  --tenant t-app --task summarize --data-class internal \
+  --input-tokens 1000 --max-tokens 1000 --budget 50
+uv run router test --policy tests/golden/policy.yaml --catalog tests/golden/catalog.yaml \
+  tests/golden/fixtures.yaml
+```
+
+`explain` prints the matched rule, every eliminated model with its reason code, the ranking and the budget hold. `test` runs the 37 golden decisions, written before the engine existed, and the engine reproduces all of them.
 
 ## Planned interface: one base URL, two headers, one replayable record
 

@@ -27,3 +27,6 @@ crash.log
 .idea/
 .vscode/
 .DS_Store
+
+# Local gateway state: keys, evidence and telemetry
+.router/

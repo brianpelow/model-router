@@ -13,6 +13,7 @@ import json
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -182,13 +183,24 @@ def create_app(
     router: Router,
     keys: KeyStore,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    on_shutdown: Callable[[], None] | None = None,
 ) -> FastAPI:
     if router.executor is None:
         # Provider calls get a real-time limit at the attempt timeout, whatever the
         # adapter's own transport does (ADR 0015, item 12).
         router.executor = ThreadPoolExecutor(max_workers=64, thread_name_prefix="dispatch")
 
-    app = FastAPI(title="model-router", docs_url=None, redoc_url=None)
+    @asynccontextmanager
+    async def lifespan(_app):
+        try:
+            yield
+        finally:
+            # Flush telemetry and stop background work. Uvicorn re-raises the stop signal
+            # once shutdown completes, so atexit handlers cannot be relied on.
+            if on_shutdown is not None:
+                await run_in_threadpool(on_shutdown)
+
+    app = FastAPI(title="model-router", docs_url=None, redoc_url=None, lifespan=lifespan)
 
     @app.get("/healthz")
     def healthz():
@@ -334,3 +346,33 @@ def _dry_run(router: Router, request: RouteRequest, now: datetime) -> Response:
         **refusal_detail(decision, router),
     }
     return JSONResponse(body)
+
+
+def app_from_env() -> FastAPI:
+    """The runnable local gateway, configured from environment variables (batch 6).
+
+    `uvicorn --factory model_router.server:app_from_env` or `router serve`. Runs one
+    process: the local state store is in memory, so budgets and rate limits hold only
+    within it (ADR 0018). See `local.py` for the settings.
+    """
+    from .local import build
+
+    local = build()
+    app = create_app(local.router, local.keys, on_shutdown=local.close)
+    app.state.local = local
+    return app
+
+
+def serve(host: str = "127.0.0.1", port: int = 8080, log_level: str = "info") -> None:
+    """Run the local gateway in one process: its state store is in memory (ADR 0018)."""
+    import uvicorn
+
+    uvicorn.run(
+        "model_router.server:app_from_env",
+        factory=True,
+        host=host,
+        port=port,
+        workers=1,
+        log_level=log_level,
+        access_log=False,
+    )

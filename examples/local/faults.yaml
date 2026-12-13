@@ -1,0 +1,9 @@
+# Illustrative fault script for the fake provider (framework section 10.4). Set
+# MR_FAKE_SCRIPT to this file and the first call to balanced-medium is throttled, so the
+# code rule falls back to careful-large and the outcome record shows both attempts.
+# Each model maps to a list of steps; the last step repeats.
+balanced-medium:
+  - {error: throttled, retry_after: 1}
+  - {text: recovered}
+careful-large:
+  - {text: fallback answer, output_tokens: 40}

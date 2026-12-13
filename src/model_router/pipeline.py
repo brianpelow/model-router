@@ -30,9 +30,10 @@ from .adapters.base import (
     Usage,
     reported_model_matches,
 )
+from .canonical import ChatRequest
 from .engine import Decision, Refusal, attempt_order, decide, pin_after
 from .evidence import Attempt, ConfigRef, Settlement, decision_record, outcome_record
-from .meter import worst_case_cost
+from .meter import worst_case_cost, worst_case_output
 from .model import Catalog, Fallback, Model, Policy, Request, Snapshot
 from .runtime import AVAILABILITY_FAILURES, Breakers, RetryBudget, backoff_s
 from .sinks import EvidenceLog, SinkError
@@ -166,7 +167,8 @@ class Router:
         self.breakers = Breakers(policy.breaker)
         self.retries = RetryBudget()
         self._fail_open: dict[str, list[float]] = {}
-        self._control = (frozenset(), frozenset())  # last blocked models, disabled tenants
+        # Last kill-switch entries read from the store, or None if this task never read them.
+        self._control: tuple[frozenset[str], frozenset[str]] | None = None
 
     # ------------------------------------------------------------------ helpers
 
@@ -212,6 +214,10 @@ class Router:
             t = self.timer()
             window[:] = [x for x in window if x > t - FAIL_OPEN_WINDOW_S]
             if len(window) >= tenant.fail_open_cap:
+                return None
+            if self._control is None:
+                # This task never read the kill switch, and fail-open never applies to
+                # revocations (section 6.3, ADR 0015 item 6), so it fails closed.
                 return None
             window.append(t)
             blocked, disabled = self._control
@@ -261,9 +267,25 @@ class Router:
         snapshot = self._snapshot(policy, request, session, now)
         if snapshot is None:
             return self._state_down()
-        local_open, probes = self.breakers.unavailable(self.timer())
-        snapshot = replace(snapshot, breakers_open=snapshot.breakers_open | local_open)
+        snapshot = replace(
+            snapshot, breakers_open=snapshot.breakers_open | self.breakers.unavailable(self.timer())
+        )
         decision = decide(request, policy, catalog, snapshot)
+        probes: set[str] = set()
+        while decision.mode != "observe":
+            # A half-open model gets one probe at a time. Claim it for the models this
+            # request will try. If another request holds it, treat the model as open and
+            # decide again, so the recorded snapshot is the one the decision used
+            # (ADR 0015, item 3).
+            claimed, lost = self.breakers.claim(attempt_order(decision), self.timer())
+            probes |= claimed
+            if not lost:
+                break
+            snapshot = replace(snapshot, breakers_open=snapshot.breakers_open | lost)
+            decision = decide(request, policy, catalog, snapshot)
+        for model in probes - set(attempt_order(decision)):
+            self.breakers.release_probe(model)
+        probes &= set(attempt_order(decision))
         decision_id = self.new_id()
 
         def done(result: Result) -> Result:
@@ -285,7 +307,8 @@ class Router:
                 or (target.id in snapshot.blocked_models)
             ):
                 refusal = Refusal(400, "E_BAD_REQUEST", "observe mode needs an unblocked model")
-                return done(Result(decision_id, decision, 400, refusal=refusal))
+                # Nothing is recorded, so no decision id is returned (Appendix B).
+                return done(Result(None, decision, 400, refusal=refusal))
         if decision.refusal is not None and (not observe or entitlement_refusal):
             # A refusal sends nothing out, so P5 holds even if its record is lost.
             with contextlib.suppress(SinkError):
@@ -311,6 +334,10 @@ class Router:
                                retry_after_s=wait))  # fmt: skip
 
         order = (observe_model,) if observe else attempt_order(decision)
+        if isinstance(payload, ChatRequest):
+            # The provider gets the decided max_tokens, capped or defaulted, so spend can
+            # never pass the worst case the hold was sized on (ADR 0015, item 1).
+            payload = replace(payload, max_tokens=decision.attributes["max_tokens"][0])
         first = catalog.models[order[0]]
         currency = first.price.currency
         fallback = policy.fallback_for(decision.rule_id)
@@ -391,9 +418,6 @@ class Router:
             if last_error.kind == "client_error":
                 return 502, "E_PROVIDER_REJECTED"
             return 503, "E_ALL_UNAVAILABLE"
-        tenant = p.policy.tenants[p.request.tenant]
-        if not self.retries.try_retry(tenant.id, tenant.retry_budget, self.timer()):
-            return 503, "E_ALL_UNAVAILABLE"
         wait = backoff_s(index - 1, p.policy.retry, self.rng)
         next_model = p.catalog.models[p.order[index]]
         if last_error.retry_after_s and next_model.provider == last_model.provider:
@@ -401,6 +425,10 @@ class Router:
             wait = max(wait, last_error.retry_after_s)
         if self.timer() + wait >= deadline:
             return 504, "E_DEADLINE"
+        # The budget is spent only on a retry that will happen (ADR 0015, item 9).
+        tenant = p.policy.tenants[p.request.tenant]
+        if not self.retries.try_retry(tenant.id, tenant.retry_budget, self.timer()):
+            return 503, "E_ALL_UNAVAILABLE"
         if wait > 0:
             self.sleep(wait)
         return None
@@ -410,20 +438,32 @@ class Router:
         per = p.fallback.per_attempt_timeout_ms
         return min(remaining, per / 1000) if per else remaining
 
-    def _failed(self, attempts, model: Model, error: ProviderError, started: float) -> None:
-        now = self.timer()
-        attempts.append(
-            Attempt(
-                model.id,
-                error.kind,
-                int((now - started) * 1000),
-                error.billed.input_tokens,
-                error.billed.output_tokens,
-                attempt_cost(model, error.billed.input_tokens, error.billed.output_tokens),
-            )
-        )
+    def _usage(self, p: _Prepared, model: Model, usage: Usage | None) -> tuple[int, int, bool]:
+        """(input, output, reported). Usage the provider did not report is charged at the
+        attempt's worst case, so spend is never left uncharged (ADR 0015, item 5)."""
+        if usage is not None:
+            return usage.input_tokens, usage.output_tokens, True
+        out = worst_case_output(model, p.decision.attributes["max_tokens"][0])
+        return p.request.estimated_input_tokens, out, False
+
+    def _attempt(self, p, model, outcome, started, usage, reported_model=None) -> Attempt:
+        tokens_in, tokens_out, reported = self._usage(p, model, usage)
+        return Attempt(
+            model.id, outcome, int((self.timer() - started) * 1000), tokens_in, tokens_out,
+            attempt_cost(model, tokens_in, tokens_out), reported_model, reported,
+        )  # fmt: skip
+
+    def _failed(self, p, attempts, model: Model, error: ProviderError, started: float) -> None:
+        attempts.append(self._attempt(p, model, error.kind, started, error.billed))
         if error.kind in AVAILABILITY_FAILURES:
-            self.breakers.record(model.id, True, now)
+            self.breakers.record(model.id, True, self.timer(), probe=model.id in p.probes)
+
+    @staticmethod
+    def _unexpected(exc: Exception) -> ProviderError:
+        """An adapter raised something other than a ProviderError. That is a defect, but
+        the request must still settle and be recorded, so it is treated as a server error
+        (ADR 0015, item 2)."""
+        return ProviderError("server_error", f"adapter error: {type(exc).__name__}")
 
     def _run(self, p: _Prepared) -> Result:
         start = self.timer()
@@ -441,26 +481,26 @@ class Router:
                 break
             started = self.timer()
             try:
-                adapter = self._adapter(model)
-                result = self._call(
-                    lambda a=adapter, m=model, t=timeout: a.complete(m, p.payload, t), timeout
-                )
+                try:
+                    adapter = self._adapter(model)
+                    result = self._call(
+                        lambda a=adapter, m=model, t=timeout: a.complete(m, p.payload, t), timeout
+                    )
+                except ProviderError:
+                    raise
+                except Exception as exc:
+                    raise self._unexpected(exc) from exc
                 if self.timer() - started > timeout:
                     # The call came back after its timeout. Its answer is discarded, but the
                     # provider billed it, so its usage is charged (ADR 0014, item 3).
                     raise ProviderError("timeout", "attempt exceeded its timeout",
-                                        billed=result.usage)  # fmt: skip
+                                        billed=result.usage or Usage())  # fmt: skip
             except ProviderError as error:
-                self._failed(attempts, model, error, started)
+                self._failed(p, attempts, model, error, started)
                 previous = (model, error)
                 retry_after = max(retry_after or 0, error.retry_after_s or 0) or retry_after
                 continue
-            usage = result.usage
-            attempt = Attempt(
-                model.id, "ok", int((self.timer() - started) * 1000), usage.input_tokens,
-                usage.output_tokens, attempt_cost(model, usage.input_tokens, usage.output_tokens),
-                result.provider_model,
-            )  # fmt: skip
+            attempt = self._attempt(p, model, "ok", started, result.usage, result.provider_model)
             if not reported_model_matches(model, result.provider_model):
                 attempt.outcome = "model_mismatch"
                 attempts.append(attempt)
@@ -469,7 +509,7 @@ class Router:
                 ending = (502, "E_MODEL_MISMATCH")
                 break
             attempts.append(attempt)
-            self.breakers.record(model.id, False, self.timer())
+            self.breakers.record(model.id, False, self.timer(), probe=model.id in p.probes)
             served, completion = model.id, result
             break
         if served is None and ending is None:
@@ -485,7 +525,10 @@ class Router:
     # ------------------------------------------------------------------ step 12
 
     def _settle(self, p, attempts, served, completion, ending, retry_after, streamed) -> Result:
-        for model in p.probes - {a.model for a in attempts}:
+        # Every probe goes back, whatever happened: a reported result already reset or
+        # reopened its breaker, and an unreported one (a mismatch, an abandoned stream)
+        # must not keep the breaker open for good (ADR 0015, item 3).
+        for model in p.probes:
             self.breakers.release_probe(model)
         actual = sum(a.cost for a in attempts)
         if p.reservation_id:
@@ -555,7 +598,7 @@ class Router:
         if isinstance(prepared, Result):
             return prepared
         return Result(prepared.decision_id, prepared.decision, 200,
-                      events=self._stream(prepared))  # fmt: skip
+                      events=_StreamEvents(self, prepared))  # fmt: skip
 
     def _stream(self, p: _Prepared) -> Iterator[Delta | StreamEnd | StreamFailure]:
         start = self.timer()
@@ -582,14 +625,17 @@ class Router:
                 started = self.timer()
                 ttft = min(timeout, p.fallback.ttft_timeout_ms / 1000)
                 try:
-                    events = iter(self._adapter(model).stream(model, p.payload, timeout))
-                    first = self._call(lambda e=events: next(e), ttft)
+                    try:
+                        events = iter(self._adapter(model).stream(model, p.payload, timeout))
+                        first = self._call(lambda e=events: next(e, None), ttft)
+                    except ProviderError:
+                        raise
+                    except Exception as exc:
+                        raise self._unexpected(exc) from exc
                     if self.timer() - started > ttft:
                         raise ProviderError("timeout", "no first token within the TTFT timeout")
-                except StopIteration:
-                    first = None
                 except ProviderError as error:
-                    self._failed(attempts, model, error, started)
+                    self._failed(p, attempts, model, error, started)
                     previous = (model, error)
                     retry_after = max(retry_after or 0, error.retry_after_s or 0) or retry_after
                     continue
@@ -599,47 +645,51 @@ class Router:
                 attempts.append(attempt)
                 yield StreamStart(model.id)
                 try:
-                    pending = [first] if first is not None else []
-                    for event in itertools.chain(pending, events):
-                        if isinstance(event, StreamEnd):
-                            u = event.usage
-                            attempt.input_tokens, attempt.output_tokens = (
-                                u.input_tokens, u.output_tokens)  # fmt: skip
-                            attempt.cost = attempt_cost(model, u.input_tokens, u.output_tokens)
-                            attempt.provider_reported_model = event.provider_model
-                            attempt.latency_ms = int((self.timer() - started) * 1000)
-                            if not reported_model_matches(model, event.provider_model):
-                                attempt.outcome = "model_mismatch"
-                                served = None
-                                reported = event.provider_model
-                                self.alarm(
-                                    Alarm("unknown_provider_model", f"{model.id}: {reported!r}")
-                                )
-                                settle((502, "E_MODEL_MISMATCH"))
-                                yield StreamFailure(502, "E_MODEL_MISMATCH")
-                                return
-                            attempt.outcome = "ok"
-                            self.breakers.record(model.id, False, self.timer())
-                            settle(None)
+                    try:
+                        pending = [first] if first is not None else []
+                        for event in itertools.chain(pending, events):
+                            if isinstance(event, StreamEnd):
+                                break
                             yield event
-                            return
-                        yield event
-                        if self.timer() > deadline:
-                            raise ProviderError("timeout", "stream exceeded the request deadline")
-                    raise ProviderError("server_error", "stream ended without a final event")
-                except ProviderError as error:
-                    attempt.outcome = "stream_dropped"
-                    attempt.input_tokens = error.billed.input_tokens
-                    attempt.output_tokens = error.billed.output_tokens
-                    attempt.cost = self._worst_case(p, model)
-                    attempt.latency_ms = int((self.timer() - started) * 1000)
-                    self.breakers.record(model.id, True, self.timer())
+                            if self.timer() > deadline:
+                                raise ProviderError("timeout", "stream exceeded the deadline")
+                        else:
+                            raise ProviderError(
+                                "server_error", "stream ended without a final event"
+                            )
+                    except ProviderError:
+                        raise
+                    except GeneratorExit:
+                        raise
+                    except Exception as exc:
+                        raise self._unexpected(exc) from exc
+                except ProviderError:
+                    worst = self._worst_case(p, model)
+                    done = self._attempt(p, model, "stream_dropped", started, None)
+                    done.cost = worst
+                    attempts[-1] = done
+                    self.breakers.record(model.id, True, self.timer(), probe=model.id in p.probes)
                     served = None
-                    code = "E_DEADLINE" if self.timer() > deadline else "E_STREAM_INTERRUPTED"
-                    status = 504 if code == "E_DEADLINE" else 502
+                    late = self.timer() > deadline
+                    status, code = (504, "E_DEADLINE") if late else (502, "E_STREAM_INTERRUPTED")
                     settle((status, code))
                     yield StreamFailure(status, code)
                     return
+                end = event
+                final = self._attempt(p, model, "ok", started, end.usage, end.provider_model)
+                attempts[-1] = final
+                if not reported_model_matches(model, end.provider_model):
+                    final.outcome = "model_mismatch"
+                    served = None
+                    self.alarm(Alarm("unknown_provider_model",
+                                     f"{model.id}: {end.provider_model!r}"))  # fmt: skip
+                    settle((502, "E_MODEL_MISMATCH"))
+                    yield StreamFailure(502, "E_MODEL_MISMATCH")
+                    return
+                self.breakers.record(model.id, False, self.timer(), probe=model.id in p.probes)
+                settle(None)
+                yield end
+                return
             if ending is None:
                 ending = self._exhausted(previous)
             settle(ending)
@@ -658,6 +708,43 @@ class Router:
         return worst_case_cost(
             model, p.request.estimated_input_tokens, p.decision.attributes["max_tokens"][0]
         )
+
+
+class _StreamEvents:
+    """The events of a decided stream. Nothing is dispatched until the first `next`.
+
+    Closing it, or dropping it, before then dispatches nothing: the hold is released, the
+    probes go back and an outcome with no attempts is recorded, so a stream that is never
+    read cannot strand budget or keep a breaker open (ADR 0015, item 3).
+    """
+
+    def __init__(self, router: Router, prepared: _Prepared):
+        self._router, self._prepared = router, prepared
+        self._gen = router._stream(prepared)
+        self._started = self._closed = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._closed:
+            raise StopIteration
+        self._started = True
+        return next(self._gen)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._started:
+            self._gen.close()
+        else:
+            self._router._settle(self._prepared, [], None, None,
+                                 (502, "E_STREAM_INTERRUPTED"), None, streamed=True)  # fmt: skip
+
+    def __del__(self):
+        with contextlib.suppress(Exception):
+            self.close()
 
 
 def reconcile_expired(store: InMemoryStateStore, log: EvidenceLog, now: datetime) -> list[dict]:

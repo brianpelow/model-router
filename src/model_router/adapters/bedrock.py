@@ -21,13 +21,15 @@ from ..canonical import ChatRequest
 from ..model import Model
 from .base import Completion, Delta, ProviderError, StreamEnd, Usage
 
-THROTTLED = {"ThrottlingException", "TooManyRequestsException", "ServiceQuotaExceededException"}
-TIMEOUT = {"ModelTimeoutException", "RequestTimeout", "RequestTimeoutException"}
+# Compared lowercased: botocore names in-stream errors in lowerCamel case, for example
+# `throttlingException` (ADR 0015, item 7).
+THROTTLED = {"throttlingexception", "toomanyrequestsexception", "servicequotaexceededexception"}
+TIMEOUT = {"modeltimeoutexception", "requesttimeout", "requesttimeoutexception"}
 SERVER = {
-    "InternalServerException",
-    "ServiceUnavailableException",
-    "ModelNotReadyException",
-    "ModelStreamErrorException",
+    "internalserverexception",
+    "serviceunavailableexception",
+    "modelnotreadyexception",
+    "modelstreamerrorexception",
 }
 STOP_REASONS = {
     "end_turn": "stop",
@@ -47,13 +49,28 @@ def classify(exc: Exception) -> ProviderError:
     if isinstance(response, dict):
         code = (response.get("Error") or {}).get("Code")
     name = type(exc).__name__
-    if code in THROTTLED:
+    key = (code or "").lower()
+    if key in THROTTLED:
         return ProviderError("throttled", code)
-    if code in TIMEOUT or "Timeout" in name:
+    if key in TIMEOUT or "Timeout" in name:
         return ProviderError("timeout", code or name)
-    if code in SERVER or name in ("EndpointConnectionError", "ConnectionClosedError"):
+    if key in SERVER or name in ("EndpointConnectionError", "ConnectionClosedError"):
         return ProviderError("server_error", code or name)
     return ProviderError("client_error", code or name)
+
+
+def bedrock_client(region: str, read_timeout_s: float = 60.0, connect_timeout_s: float = 5.0):
+    """A bedrock-runtime client suited to the router: bounded timeouts and no SDK retries,
+    because the router does its own retries inside the request deadline. Needs boto3."""
+    import boto3
+    from botocore.config import Config
+
+    config = Config(
+        read_timeout=read_timeout_s,
+        connect_timeout=connect_timeout_s,
+        retries={"max_attempts": 1, "mode": "standard"},
+    )
+    return boto3.client("bedrock-runtime", region_name=region, config=config)
 
 
 def _image(url: str) -> dict:
@@ -63,7 +80,11 @@ def _image(url: str) -> dict:
     fmt = IMAGE_FORMATS.get(header)
     if fmt is None:
         raise ProviderError("client_error", f"unsupported image type {header}")
-    return {"image": {"format": fmt, "source": {"bytes": base64.b64decode(data)}}}
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError as exc:
+        raise ProviderError("client_error", "image data is not valid base64") from exc
+    return {"image": {"format": fmt, "source": {"bytes": raw}}}
 
 
 def _blocks(content) -> list[dict]:
@@ -81,8 +102,18 @@ def _blocks(content) -> list[dict]:
 
 
 def to_converse(model: Model, request: ChatRequest) -> dict[str, Any]:
-    """The Converse request. Consecutive turns with the same role are merged, because
-    Converse requires roles to alternate, and tool results travel in a user turn."""
+    """The Converse request. Any shape it cannot translate is a client error."""
+    try:
+        return _to_converse(model, request)
+    except ProviderError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ProviderError("client_error", f"cannot translate request: {exc}") from exc
+
+
+def _to_converse(model: Model, request: ChatRequest) -> dict[str, Any]:
+    """Consecutive turns with the same role are merged, because Converse requires roles to
+    alternate, and tool results travel in a user turn."""
     if request.response_format and request.response_format.get("type") != "text":
         raise ProviderError("client_error", "response_format is not translated for Bedrock")
     system, messages = [], []
@@ -150,9 +181,13 @@ def _reported(trace: dict | None) -> str | None:
     return ((trace or {}).get("promptRouter") or {}).get("invokedModelId")
 
 
-def _usage(raw: dict | None) -> Usage:
-    raw = raw or {}
-    return Usage(int(raw.get("inputTokens", 0)), int(raw.get("outputTokens", 0)))
+def _usage(raw) -> Usage | None:
+    if not isinstance(raw, dict) or "outputTokens" not in raw:
+        return None
+    try:
+        return Usage(int(raw.get("inputTokens", 0)), int(raw["outputTokens"]))
+    except (TypeError, ValueError):
+        return None
 
 
 class BedrockConverseAdapter:
@@ -167,6 +202,13 @@ class BedrockConverseAdapter:
             raise
         except Exception as exc:
             raise classify(exc) from exc
+        try:
+            return self._parse(response)
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise ProviderError("server_error", "malformed Converse response") from exc
+
+    @staticmethod
+    def _parse(response: dict) -> Completion:
         blocks = ((response.get("output") or {}).get("message") or {}).get("content") or []
         text = "".join(b["text"] for b in blocks if "text" in b)
         calls = [
@@ -197,7 +239,7 @@ class BedrockConverseAdapter:
             response = self._client.converse_stream(**kwargs)
         except Exception as exc:
             raise classify(exc) from exc
-        finish, usage, reported = "stop", Usage(), None
+        finish, usage, reported = "stop", None, None
         tools: dict[int, dict] = {}
         try:
             for event in response.get("stream", []):
@@ -239,6 +281,8 @@ class BedrockConverseAdapter:
                     reported = _reported(event["metadata"].get("trace")) or reported
         except ProviderError:
             raise
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise ProviderError("server_error", "malformed Converse stream event") from exc
         except Exception as exc:
             raise classify(exc) from exc
         yield StreamEnd(finish, usage, reported)

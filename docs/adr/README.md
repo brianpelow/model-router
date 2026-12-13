@@ -17,3 +17,4 @@ Each ADR records one decision: its context, what was chosen, the alternatives an
 | [0011](0011-decisions-made-while-building-the-engine.md) | Decisions made while building the engine | Accepted with framework v1.2 |
 | [0012](0012-decisions-made-while-building-evidence-and-budgets.md) | Decisions made while building evidence, replay and budgets | Accepted with framework v1.3 |
 | [0013](0013-decisions-from-the-batch-3-review.md) | Decisions from the independent review of batch 3 | Accepted with framework v1.3 |
+| [0014](0014-decisions-made-while-building-the-runtime.md) | Decisions made while building the runtime | Accepted with framework v1.4 |

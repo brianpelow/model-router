@@ -2,7 +2,7 @@
 
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
-Status: Accepted. Version 1.3, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folded in ADR 0011, fourteen decisions made while building and reviewing the engine. Version 1.3 folds in ADR 0012, eight decisions made while building evidence, replay and budgets, and ADR 0013, fourteen decisions from their independent review. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
+Status: Accepted. Version 1.3, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folded in ADR 0011, fourteen decisions made while building and reviewing the engine. Version 1.3 folded in ADR 0012, eight decisions made while building evidence, replay and budgets, and ADR 0013, fourteen decisions from their independent review. Version 1.4 folds in ADR 0014, fifteen decisions made while building the runtime, including six response codes and the documented runtime defaults. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
 
 ## Summary
 
@@ -118,7 +118,7 @@ Callers send a standard request body through an ingress adapter. Version 1 ships
 | `X-Route-Dry-Run` | Returns the explain output without dispatching |
 | `X-Route-Version` | Contract version the caller expects |
 
-The body's `model` field is a hint with defined behavior. If it names an eligible catalog ID, the `ordered` strategy places it first when no session pin applies (section 4.4). If it names an eliminated catalog ID, the request proceeds with the ranked set and the response reports the elimination. An unknown name, or one the matched rule does not list, is ignored and reported. The router never routes outside the matched rule. The response's `X-Route-Model` header is always authoritative. The decision record marks each attribute as `supplied`, `defaulted` or `capped`, so an engineer sees exactly why a request routed as it did.
+The body's `model` field is a hint with defined behavior. If it names an eligible catalog ID, the `ordered` strategy places it first when no session pin applies (section 4.4). If it names an eliminated catalog ID, the request proceeds with the ranked set and the response reports the elimination. An unknown name, or one the matched rule does not list, is ignored and reported. The router never routes outside the matched rule. The response's `X-Route-Model` header is always authoritative. The body's structure, never its content, adds required capabilities: a stream needs `streaming`, tools need `tools`, a JSON response format needs `json_mode` and an image needs `vision` (ADR 0014). The decision record marks each attribute as `supplied`, `defaulted` or `capped`, so an engineer sees exactly why a request routed as it did.
 
 ### 3.4 The decision record is written twice
 
@@ -289,7 +289,7 @@ The schemas and the decision record format are expensive to change, because adop
 
 ### 5.7 Adoption runs observe first
 
-A tenant in `observe` mode gets full decisions and records, and its request goes to the model the caller named. Observe mode is time-boxed by the `review_by` date in its declaration (section 3.2). The record shows what enforcement would have done. Teams move to `enforce` by a reviewed policy change, and moving back is the same change reversed. The engine can also run embedded as a library for adopters who keep their existing gateway.
+A tenant in `observe` mode gets full decisions and records, and its request goes to the catalog model the caller named in the body's `model` field. Observe mode relaxes routing only: entitlement refusals, the kill switch, catalog blocks and rate limits still apply, and nothing is reserved, though spend is charged (ADR 0014). Observe mode is time-boxed by the `review_by` date in its declaration (section 3.2). The record shows what enforcement would have done. Teams move to `enforce` by a reviewed policy change, and moving back is the same change reversed. The engine can also run embedded as a library for adopters who keep their existing gateway.
 
 ## 6. The router fails closed and never relaxes a constraint to stay up
 
@@ -330,7 +330,7 @@ Recovery objectives for the reference deployment are an RTO of 15 minutes for a 
 
 ### 6.4 Retries have a deadline and a budget
 
-Each request has a `total_deadline_ms` and, for streams, a time-to-first-token timeout. Attempts use exponential backoff with jitter, honor provider `Retry-After`, and stop when the deadline would be exceeded. Each tenant has a retry budget, capping retries at a fraction of its traffic, so a regional throttling event does not shift a storm onto the next provider. Breakers are per model per task, open on an error rate over a sliding window, and probe in half-open state with a single request. All of these are policy parameters with documented defaults.
+Each request has a `total_deadline_ms` and, for streams, a time-to-first-token timeout. Attempts use exponential backoff with jitter, honor provider `Retry-After`, and stop when the deadline would be exceeded. Each tenant has a retry budget, capping retries at a fraction of its traffic, so a regional throttling event does not shift a storm onto the next provider. Breakers are per model per task, open on an error rate over a sliding window, and probe in half-open state with a single request. All of these are policy parameters with documented defaults, listed in ADR 0014. After the first streamed token nothing is retried, and a dropped or abandoned stream is charged at the attempt's worst case.
 
 ### 6.5 Operating the router
 
@@ -368,7 +368,7 @@ Detections fire on authentication failure spikes, control-plane writes with no r
 
 ### 7.3 Credentials
 
-In-AWS callers authenticate with SigV4. Others use per-tenant API keys with a scanner-detectable prefix, stored as hashes, with a mandatory expiry (default 90 days) and two concurrent keys per tenant for rotation. An attester credential is a distinct credential bound in the policy to named attributes. Granting one is a widening change, it expires like a tenant key, and the decision record names the attester for each attested value. Agent identity, delegated authority and request signing are out of scope.
+In-AWS callers authenticate with SigV4. Others use per-tenant API keys with a scanner-detectable prefix, stored as hashes, with a mandatory expiry (default 90 days) and two concurrent keys per tenant for rotation. An attester credential is a distinct credential bound in the policy to named attributes, presented in the `X-Attester-Key` header. Granting one is a widening change, it expires like a tenant key, and the decision record names the attester for each attested value. Agent identity, delegated authority and request signing are out of scope.
 
 ## 8. Every call traces back to a reviewed change and an accountable owner
 
@@ -641,8 +641,14 @@ Hard filters apply in this order. Eliminated models are listed in candidate orde
 | All eligible providers unavailable | 503 | Yes | Yes |
 | Evidence buffer full or decision write failed | 503 | Yes | Yes |
 | Router deadline exceeded | 504 | Yes | No |
+| Missing, unknown or expired key (`E_UNAUTHENTICATED`) | 401 | No | No |
+| Malformed or unsupported body, or a body over `max_request_bytes` (`E_BAD_REQUEST`) | 400 | No | No |
+| State store unavailable and the tenant fails closed (`E_STATE_UNAVAILABLE`) | 503 | Yes | Yes |
+| Provider rejected the request (`E_PROVIDER_REJECTED`) | 502 | No | No |
+| Provider reported a model outside the catalog (`E_MODEL_MISMATCH`) | 502 | No | No |
+| Stream failed after its first token (`E_STREAM_INTERRUPTED`), sent as the stream's last event | 502 | No | No |
 
-Every refusal body and every success carries `decision_id`, also returned as `X-Route-Decision-Id`. Refusal bodies also carry the matched rule, each elimination within the tenant's entitlement with its code, and each attribute with its provenance (`supplied`, `defaulted` or `capped`), so an engineer who omitted a header sees that it was defaulted.
+Every refusal body and every success carries `decision_id`, also returned as `X-Route-Decision-Id`. A refusal made before any decision exists (401, a malformed body, a lost state store) carries `decision_id: null`, because there is no decision to record. Refusal bodies also carry the matched rule, each elimination within the tenant's entitlement with its code, and each attribute with its provenance (`supplied`, `defaulted` or `capped`), so an engineer who omitted a header sees that it was defaulted.
 
 ## Appendix C. Decision index
 

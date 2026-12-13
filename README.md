@@ -4,11 +4,11 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Status: R1 built, gate pending](https://img.shields.io/badge/status-R1%20built%2C%20gate%20pending-orange.svg)](ROADMAP.md)
-[![Framework v1.3](https://img.shields.io/badge/framework-v1.3-informational.svg)](docs/framework.md)
+[![Framework v1.4](https://img.shields.io/badge/framework-v1.4-informational.svg)](docs/framework.md)
 
 `model-router` sits between your applications and the models they call. For every request it decides which model may serve it, which one should, and what that cost, and it writes a record anyone can replay to get the same answer.
 
-> **Status, December 2026.** The design was accepted after an independent review ([framework](docs/framework.md), [review history](docs/design/review-history.md)). Nothing is published to a package index yet. The R1 library and CLI run from source today (below): the decision engine, `lint`, `diff`, `explain`, `test`, `verify`, `replay`, `simulate` and `export-cost`. R1 is released once outside practitioners pass its gate. Everything under "Planned interface" below is the gateway the framework specifies, not working software yet. The central claim is tested first: if decisions can't be replayed exactly, the build stops for a redesign. Maintained by [brianpelow](https://github.com/brianpelow), who owns the schemas, ADR approval and releases.
+> **Status, December 2026.** The design was accepted after an independent review ([framework](docs/framework.md), [review history](docs/design/review-history.md)). Nothing is published to a package index yet. The R1 library and CLI run from source today (below): the decision engine, `lint`, `diff`, `explain`, `test`, `verify`, `replay`, `simulate` and `export-cost`. R1 is released once outside practitioners pass its gate. The gateway under "Planned interface" below is being built: the adapters, the Chat Completions ingress and the runtime controls exist and are tested against fakes, and a runnable deployment arrives in batch 6. The central claim is tested first: if decisions can't be replayed exactly, the build stops for a redesign. Maintained by [brianpelow](https://github.com/brianpelow), who owns the schemas, ADR approval and releases.
 >
 > **What helps most now:** read the framework and open an issue on anything you wouldn't approve, or volunteer for the batch 1 walkthrough (author a policy against the schemas before the engine exists). Watch the repo to get R1.
 

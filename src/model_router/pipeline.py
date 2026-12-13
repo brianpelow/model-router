@@ -31,6 +31,7 @@ from .adapters.base import (
     reported_model_matches,
 )
 from .canonical import ChatRequest
+from .control import ControlEntries, ControlPlaneCache, ControlPlaneStale
 from .engine import Decision, Refusal, attempt_order, decide, pin_after
 from .evidence import Attempt, ConfigRef, Settlement, decision_record, outcome_record
 from .meter import worst_case_cost, worst_case_output
@@ -153,6 +154,7 @@ class Router:
         rng: Callable[[], float] = random.random,
         alarm: Callable[[Alarm], None] = lambda a: None,
         executor: ThreadPoolExecutor | None = None,
+        control_plane: ControlPlaneCache | None = None,
     ):
         self._active = (policy, catalog, config)
         self.store, self.log = store, log
@@ -164,6 +166,9 @@ class Router:
         # Real-time guard on provider calls. A call that outlives its timeout is abandoned
         # and recorded as a timeout; any late billing is caught by reconciliation.
         self.executor = executor
+        # The kill switch and revocations, read from the control-plane table with an age
+        # limit (section 6.3). Without one, the store's own entries are used.
+        self.control_plane = control_plane
         self.breakers = Breakers(policy.breaker)
         self.retries = RetryBudget()
         self._fail_open: dict[str, list[float]] = {}
@@ -202,10 +207,23 @@ class Router:
             )
         return refused
 
-    def _snapshot(self, policy: Policy, request: Request, session: str | None, now: datetime):
+    def _snapshot(
+        self,
+        policy: Policy,
+        request: Request,
+        session: str | None,
+        now: datetime,
+        control: ControlEntries | None,
+    ):
         """The store's snapshot, or a fail-open one, or None to fail closed (section 6.3)."""
         try:
             snap = self.store.snapshot(request.tenant, session, now)
+            if control is not None:
+                snap = replace(
+                    snap,
+                    blocked_models=snap.blocked_models | control.blocked_models,
+                    disabled_tenants=snap.disabled_tenants | control.disabled_tenants,
+                )
         except StateUnavailable:
             tenant = policy.tenants.get(request.tenant)
             if tenant is None or tenant.fail_mode != "open" or not tenant.fail_open_cap:
@@ -215,12 +233,16 @@ class Router:
             window[:] = [x for x in window if x > t - FAIL_OPEN_WINDOW_S]
             if len(window) >= tenant.fail_open_cap:
                 return None
-            if self._control is None:
+            if control is not None:
+                # The control-plane cache bounds the age of these entries (ADR 0016).
+                blocked, disabled = control.blocked_models, control.disabled_tenants
+            elif self._control is None:
                 # This task never read the kill switch, and fail-open never applies to
                 # revocations (section 6.3, ADR 0015 item 6), so it fails closed.
                 return None
+            else:
+                blocked, disabled = self._control
             window.append(t)
-            blocked, disabled = self._control
             snap = Snapshot(
                 clock=now,
                 budget_remaining=float("inf"),
@@ -264,7 +286,16 @@ class Router:
         session = next(
             (v for k, v in request.headers.items() if k.lower() == "x-route-session"), None
         )
-        snapshot = self._snapshot(policy, request, session, now)
+        control = None
+        if self.control_plane is not None:
+            try:
+                control = self.control_plane.entries()
+            except ControlPlaneStale:
+                # Past the cache limit every request is refused (section 6.3).
+                refusal = Refusal(503, "E_CONTROL_PLANE_UNAVAILABLE", "control plane stale")
+                return Result(None, None, 503, refusal=refusal,
+                              retry_after_s=DEFAULT_RETRY_AFTER_S)  # fmt: skip
+        snapshot = self._snapshot(policy, request, session, now, control)
         if snapshot is None:
             return self._state_down()
         snapshot = replace(

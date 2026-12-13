@@ -22,8 +22,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .adapters.base import Delta, StreamEnd
 from .canonical import BadRequest, ChatRequest, estimate_input_tokens, parse_chat_completions
+from .control import ControlPlaneStale
 from .engine import Decision, decide
-from .keys import KeyStore
+from .keys import KeyStore, key_hash
 from .model import Policy
 from .model import Request as RouteRequest
 from .pipeline import Result, Router, StreamFailure, StreamStart
@@ -53,6 +54,8 @@ MESSAGES = {
     "E_ALL_UNAVAILABLE": "Every eligible model is unavailable right now.",
     "E_EVIDENCE_UNAVAILABLE": "The decision could not be recorded, so nothing was sent.",
     "E_STATE_UNAVAILABLE": "Routing state is unavailable, so nothing was sent.",
+    "E_CONTROL_PLANE_UNAVAILABLE": "Revocations could not be confirmed recently enough, so "
+    "nothing was sent.",
     "E_DEADLINE": "The request deadline passed before a model answered.",
     "E_MODEL_MISMATCH": "The provider reported a model outside the catalog.",
     "E_PROVIDER_REJECTED": "The provider rejected the request.",
@@ -195,8 +198,15 @@ def create_app(
         now = clock()
         auth = http.headers.get("authorization", "")
         key = auth[7:].strip() if auth.lower().startswith("bearer ") else None
+        revoked: frozenset[str] = frozenset()
+        if router.control_plane is not None:
+            try:
+                revoked = router.control_plane.entries().revoked_keys
+            except ControlPlaneStale:
+                return error_response(503, "E_CONTROL_PLANE_UNAVAILABLE", retry_after=1.0)
         tenant = keys.resolve(key, "tenant", now)
-        if tenant is None:
+        if tenant is None or key_hash(key) in revoked:
+            # A revocation in the control plane takes effect within one refresh (7.2).
             return error_response(401, "E_UNAUTHENTICATED")
         limit = router.policy.max_request_bytes
         declared = http.headers.get("content-length")
@@ -231,7 +241,7 @@ def create_app(
         attester = None
         if http.headers.get(ATTESTER_HEADER):
             attester = keys.resolve(http.headers[ATTESTER_HEADER], "attester", now)
-            if attester is None:
+            if attester is None or key_hash(http.headers[ATTESTER_HEADER]) in revoked:
                 return error_response(401, "E_UNAUTHENTICATED")
         request = RouteRequest(
             tenant,
@@ -295,6 +305,16 @@ def _dry_run(router: Router, request: RouteRequest, now: datetime) -> Response:
         return error_response(503, "E_STATE_UNAVAILABLE", retry_after=1.0)
     local_open = router.breakers.unavailable(router.timer())
     snapshot = replace(snapshot, breakers_open=snapshot.breakers_open | local_open)
+    if router.control_plane is not None:
+        try:
+            control = router.control_plane.entries()
+        except ControlPlaneStale:
+            return error_response(503, "E_CONTROL_PLANE_UNAVAILABLE", retry_after=1.0)
+        snapshot = replace(
+            snapshot,
+            blocked_models=snapshot.blocked_models | control.blocked_models,
+            disabled_tenants=snapshot.disabled_tenants | control.disabled_tenants,
+        )
     decision = decide(request, router.policy, router.catalog, snapshot)
     body = {
         "dry_run": True,

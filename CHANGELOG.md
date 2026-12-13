@@ -6,7 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
-- Batch 2, the engine: `decide()`, a pure function that reproduces all 37 golden fixtures unedited; lint for every rule in framework section 4.5; `lint --diff` change classification for review tiers; `explain`; and `test` for expectation fixtures, all behind a `router` command. Property tests for P1, P2, P3 and P8, an import contract that keeps the engine free of I/O, and a gate that fails CI if a shipped requirement has no test. 372 tests.
+- Batch 2, the engine: `decide()`, a pure function that reproduces all 37 golden fixtures unedited; lint for every rule in framework section 4.5; `lint --diff` change classification for review tiers; `explain`; and `test` for expectation fixtures, all behind a `router` command. Property tests for P1, P2, P3 and P8, an import contract that keeps the engine free of I/O, and a gate that fails CI if a shipped requirement has no test. An independent review found two critical and eight major issues, all fixed with regression tests. 405 tests.
 - Batch 1 contracts: JSON Schemas for the catalog, policy, request headers, decision and outcome records and cost export, generated from `schema/_build.py`; illustrative examples; 37 golden decision fixtures written before any engine code; a requirements register of 122 IDs; `AGENTS.md`; ADRs 0001 to 0010; the FOCUS 1.5 mapping; a lint and test job in CI.
 - Framework v1.0, the accepted requirements baseline, tagged `framework-v1.0`, and its review history.
 - README and ROADMAP.
@@ -15,5 +15,5 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
-- Framework v1.2 folds in ADR 0011, eight decisions made while building the engine. `max_latency_tier` is reserved until an ADR assigns it a reason code.
+- Framework v1.2 folds in ADR 0011, fourteen decisions made while building and reviewing the engine. `max_latency_tier` is reserved until an ADR assigns it a reason code.
 - Framework v1.1 folds in ADR 0010: fifteen clarifications found while writing the golden fixtures, including two new refusal codes (`E_ENTITLEMENT`, `E_UNDECLARED_ATTRIBUTE`). v1.0 is kept in `docs/framework/versions/`.

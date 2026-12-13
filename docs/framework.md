@@ -2,7 +2,7 @@
 
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
-Status: Accepted. Version 1.2, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folds in ADR 0011, eight decisions made while building the engine. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
+Status: Accepted. Version 1.2, December 13, 2026. Version 1.1 folded in the fifteen clarifications in ADR 0010, found while writing the golden decision fixtures. Version 1.2 folds in ADR 0011, fourteen decisions made while building and reviewing the engine. Regulatory and standards references are current as of that date. Changes to this document require an ADR and a version bump. Earlier versions are in `docs/framework/versions/`.
 
 ## Summary
 
@@ -107,7 +107,7 @@ Custom attributes are declared with their allowed values and a source. `caller` 
 
 ### 3.3 The request contract keeps the body provider-neutral
 
-Callers send a standard request body through an ingress adapter. Version 1 ships the OpenAI-compatible Chat Completions adapter. A Responses API adapter follows in a later release, and both translate into the same canonical request (section 5.2). Routing attributes travel in headers.
+Callers send a standard request body through an ingress adapter. Version 1 ships the OpenAI-compatible Chat Completions adapter. A Responses API adapter follows in a later release, and both translate into the same canonical request (section 5.2). Routing attributes travel in headers, whose names are case-insensitive.
 
 | Header | Meaning |
 |---|---|
@@ -156,7 +156,7 @@ flowchart LR
 
 1. Authenticate the caller and resolve the tenant.
 2. Normalize attributes and check entitlements. Apply defaults, recording provenance for each. A data class above the tenant's `max_data_class`, a task type outside its `task_types`, or an attested attribute from a caller without an attester credential is refused with 400 `E_ENTITLEMENT`. A class is never capped downward, because that would send data to models approved for a lower class.
-3. Estimate tokens. Count input tokens with a deterministic tokenizer per model family. Take `max_tokens` from the request, or the policy `max_output_tokens` when absent, and cap it at the policy limit, marking it `capped` when it was. For each model, worst-case output is the smaller of that value and the model's `max_output_tokens`. Worst-case cost is input tokens at the uncached input rate plus worst-case output at the output rate, and the context check is input plus worst-case output.
+3. Estimate tokens. Count input tokens with a deterministic tokenizer per model family. Take `max_tokens` from the request, or the policy `max_output_tokens` when absent, and cap it at the policy limit, marking it `capped` when it was. For each model, worst-case output is the smaller of that value and the model's `max_output_tokens`. Worst-case cost is input tokens at the uncached input rate plus worst-case output at the output rate, using a long-context band's rates when the input exceeds its threshold. The context check is input plus worst-case output.
 4. Match the first rule.
 5. Build the candidate set from the rule, placing any session pin first (section 4.4).
 6. Apply hard filters in the fixed order of Appendix B, recording one reason code per elimination. `E_BUDGET` here compares each candidate's worst-case cost with the balance in the snapshot.
@@ -621,7 +621,7 @@ Hard filters apply in this order. Eliminated models are listed in candidate orde
 
 | Code | Removed because |
 |---|---|
-| `E_STATUS` | Blocked, or past `retire_after` |
+| `E_STATUS` | Blocked in the catalog or by the kill switch, or past `retire_after` (compared on the UTC date) |
 | `E_DATA_CLASS` | Request class is not in `data_classes_allowed` |
 | `E_RESIDENCY` | A residency zone of the model falls outside the tenant's residency |
 | `E_CAPABILITY` | A capability in the rule's `capabilities_required` is missing |

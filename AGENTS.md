@@ -26,7 +26,9 @@ Refusal codes: `E_ENTITLEMENT`, `E_UNDECLARED_ATTRIBUTE`, `E_BAD_HEADER`, `E_BAD
 
 Failure codes after dispatch: `E_PROVIDER_REJECTED`, `E_MODEL_MISMATCH`, `E_STREAM_INTERRUPTED` (502), plus `E_ALL_UNAVAILABLE` and `E_DEADLINE` above.
 
-The core imports no provider SDK and no web framework (P6). FastAPI and httpx are confined to `server.py` and `adapters/openai_compatible.py`, behind the `server` extra, and a test enforces it.
+The core imports no provider SDK and no web framework (P6). FastAPI, httpx and uvicorn are confined to `server.py` and `adapters/openai_compatible.py`, behind the `server` extra, and a test enforces it.
+
+Telemetry attribute names from the OpenTelemetry GenAI conventions live only in `telemetry.py`, and a test fails if any other module spells a `gen_ai.` name. Telemetry is derived from what was decided and recorded, never read back, and never fails a request (ADR 0018). Every alarm the code raises must appear in `docs/operations/alarms.yaml` with a runbook.
 
 ## Rules for changes
 
@@ -49,6 +51,11 @@ uv run router lint --policy P --catalog C           # lint a configuration
 uv run router explain --policy P --catalog C ...    # see how a request routes
 uv run router test --policy P --catalog C FIXTURES  # run expectation fixtures
 uv run router diff --policy P --catalog C --old-policy P0 --old-catalog C0
+uv run router records FILE --tenant T [--summary]   # a tenant's decisions, spend, header rates
+uv run router keys issue TENANT                     # local gateway key, printed once
+uv run --extra server router serve                  # the local gateway (settings in local.py)
+scripts/quickstart.sh docker|uv                     # timed clean start to a routed request
+uv run python scripts/loadtest.py --rate 200        # router-added latency at 200 rps
 python3 .github/scripts/check_repo.py   # repository guard
 ```
 
@@ -61,5 +68,6 @@ python3 .github/scripts/check_repo.py   # repository guard
 | 3 | `uv run pytest` | 1,000 generated decisions replay exactly, every tamper attack is detected, no dispatch happens without a durable decision record, concurrent reservations cannot overspend, and every requirement verified in batches 1 to 3 has a test that names it |
 | 4a | `uv run pytest` | Each adapter passes its contract tests against fakes. Retries, deadlines, breakers, retry budgets, rate limits, observe mode, fail-closed state and streaming produce the expected codes and records, and every record they write replays. The core imports no SDK |
 | 4b | `uv run pytest` | The fault-injection suite in framework section 13 produces the expected codes and records, and every requirement verified in batches 1 to 4 has a test that names it |
+| 6 | `uv run pytest`, then the `quickstart` and `load` CI jobs | A fresh clone reaches a routed request and its record within 15 minutes (`scripts/quickstart.sh docker`). The sample application migrates by configuration only. p99 router-added latency is under 25 ms at 200 requests per second (`scripts/loadtest.py`). Exported traces pass genai-trace-conformance. Every requirement verified in batches 1 to 4 and 6 has a test that names it |
 
 Later batches add their rows here as they start.

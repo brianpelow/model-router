@@ -3,12 +3,12 @@
 **Learned routers can advise. Policy decides, and every decision carries its proof.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Status: R1 built, gate pending](https://img.shields.io/badge/status-R1%20built%2C%20gate%20pending-orange.svg)](ROADMAP.md)
-[![Framework v1.5](https://img.shields.io/badge/framework-v1.5-informational.svg)](docs/framework.md)
+[![Status: R1 and R2 built, gates pending](https://img.shields.io/badge/status-R1%20and%20R2%20built%2C%20gates%20pending-orange.svg)](ROADMAP.md)
+[![Framework v1.6](https://img.shields.io/badge/framework-v1.6-informational.svg)](docs/framework.md)
 
 `model-router` sits between your applications and the models they call. For every request it decides which model may serve it, which one should, and what that cost, and it writes a record anyone can replay to get the same answer.
 
-> **Status, December 2026.** The design was accepted after an independent review ([framework](docs/framework.md), [review history](docs/design/review-history.md)). Nothing is published to a package index yet. The R1 library and CLI run from source today (below): the decision engine, `lint`, `diff`, `explain`, `test`, `verify`, `replay`, `simulate` and `export-cost`. R1 is released once outside practitioners pass its gate. The gateway under "Planned interface" below is being built: the adapters, the Chat Completions ingress and the runtime controls exist and are tested against fakes, and a runnable deployment arrives in batch 6. The central claim is tested first: if decisions can't be replayed exactly, the build stops for a redesign. Maintained by [brianpelow](https://github.com/brianpelow), who owns the schemas, ADR approval and releases.
+> **Status, December 2026.** The design was accepted after an independent review ([framework](docs/framework.md), [review history](docs/design/review-history.md)). Nothing is published to a package index yet. The R1 library and CLI run from source today (below): the decision engine, `lint`, `diff`, `explain`, `test`, `verify`, `replay`, `simulate` and `export-cost`. R1 is released once outside practitioners pass its gate. The R2 local gateway is built too: it runs with Docker Compose or `uv`, with fake providers by default, and CI times a fresh clone to its first routed request and load-tests it at 200 requests per second. R2 is released once its gate reads. The local gateway is for development, demos and evaluation, not production. The AWS reference deployment is batch 5. The central claim is tested first: if decisions can't be replayed exactly, the build stops for a redesign. Maintained by [brianpelow](https://github.com/brianpelow), who owns the schemas, ADR approval and releases.
 >
 > **What helps most now:** read the framework and open an issue on anything you wouldn't approve, or volunteer for the batch 1 walkthrough (author a policy against the schemas before the engine exists). Watch the repo to get R1.
 
@@ -66,7 +66,26 @@ uv run router export-cost --catalog examples/basic/catalog.yaml examples/records
 
 `verify` checks the hash chain and lists any request with no outcome record. `replay` decides each request again from the record and the configuration it names and confirms the result is identical. `simulate` decides the same requests under a different configuration and reports what changes, what could no longer be served and a cost range, never a single savings figure. `export-cost` writes daily rows aligned to FOCUS 1.5.
 
-## Planned interface: one base URL, two headers, one replayable record
+## Run the gateway
+
+With Docker:
+
+```bash
+git clone https://github.com/brianpelow/model-router && cd model-router
+docker compose run --rm router router keys issue t-demo   # prints a key once; copy it
+docker compose up -d
+curl -s http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer <the key>" -H "Content-Type: application/json" \
+  -H "X-Route-Task: summarize" -H "X-Route-Data-Class: internal" \
+  -d '{"model": "fast-small", "messages": [{"role": "user", "content": "Hello"}]}'
+docker compose exec router router records .router/evidence.jsonl --tenant t-demo
+```
+
+Or with `uv`: `uv run --extra server router keys issue t-demo`, then `uv run --extra server router serve`. The response carries `X-Route-Decision-Id` and `X-Route-Model`, and the record is in `.router/evidence.jsonl`, ready for `verify` and `replay`. Every model in [examples/local](examples/local) is a scripted fake, so no account or provider key is needed. That page shows how to point it at a real provider and how to script faults. `scripts/quickstart.sh` runs these steps and times them, and CI runs it on a fresh clone against the 15-minute target.
+
+More: [how the router works](docs/concept.md), [migrating an application](docs/migration.md), [operations runbooks](docs/operations/README.md), [threat model](docs/threat-model.md).
+
+## The interface: one base URL, two headers, one replayable record
 
 Applications keep their OpenAI-compatible SDK and change two settings:
 
@@ -97,7 +116,7 @@ Each request produces a decision record before dispatch and an outcome record af
 
 `router replay <decision_id>` reruns the decision from its record and confirms it matches. Refusals use the standard error envelope: 422 when no model is eligible, 402 when the budget is spent, each with the reason codes and whether each attribute was supplied, defaulted or capped.
 
-What the platform team writes behind it: a catalog entry that describes a model and what it may receive, and a rule that decides which models serve which work. The catalog entry shows every field the planned lint requires. The example is trimmed: `general-large` is defined the same way, and tenants and budgets are left out.
+What the platform team writes behind it: a catalog entry that describes a model and what it may receive, and a rule that decides which models serve which work. The catalog entry shows every field lint requires. The example is trimmed: `general-large` is defined the same way, and tenants and budgets are left out.
 
 ```yaml
 # catalog.yaml (illustrative)
@@ -151,6 +170,11 @@ Open-source and managed AI gateways already proxy requests, switch providers and
 | Document | What's in it |
 |---|---|
 | [Framework](docs/framework.md) | The full requirements: principles, schemas, the decision algorithm, the AWS reference deployment, reliability, security, governance, cost and the build plan |
+| [Concept](docs/concept.md) | How the router decides, in one page |
+| [Migration guide](docs/migration.md) | Moving an application behind the router, what changes in responses, and the Bedrock translation gaps |
+| [Operations](docs/operations/README.md) | One runbook per failure mode, and every alarm with its runbook |
+| [Threat model](docs/threat-model.md) | Each threat with its attack path, control, proving test and residual risk |
+| [NIST AI RMF mapping](docs/nist-ai-rmf-mapping.md) | Each control objective mapped to the AI RMF functions |
 | [ROADMAP.md](ROADMAP.md) | Where the build stands, release gates and the conditions that stop the work |
 | [Review history](docs/design/review-history.md) | How the framework was reviewed before acceptance |
 

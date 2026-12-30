@@ -79,6 +79,24 @@ def schedule(
     return out
 
 
+def fsync_latencies(directory: Path, count: int = 200) -> list[float]:
+    """Time `count` small appends with fsync in `directory`, in ms. The evidence file
+    syncs once per group commit, so this disk's sync latency is part of router-added
+    latency, and the verdict reports it so a slow disk can be told apart from a slow
+    router (ADR 0020, item 7)."""
+    probe = directory / "fsync-probe"
+    times = []
+    with probe.open("ab") as fh:
+        for _ in range(count):
+            started = time.perf_counter()
+            fh.write(b"x" * 512 + b"\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+            times.append((time.perf_counter() - started) * 1000)
+    probe.unlink()
+    return times
+
+
 def added_latencies(traces_file: Path, decisions: set[str] | None = None) -> list[float]:
     """Router-added latency in ms from the route spans in an OTLP/JSON lines file, limited
     to the given decisions when they are named (so warm-up requests are left out)."""
@@ -112,6 +130,8 @@ class Verdict:
     added_max_ms: float
     client_p99_ms: float
     client_overhead_p99_ms: float
+    disk_fsync_p50_ms: float
+    disk_fsync_p99_ms: float
     provider_latency_s: float
     peak_in_flight: int
     objective_ms: float
@@ -130,6 +150,7 @@ def judge(
     provider_latency_s: float = DEFAULT_PROVIDER_LATENCY_S,
     peak_in_flight: int = 0,
     arrivals: str = "even",
+    fsync_ms: list[float] | None = None,
 ) -> Verdict:
     sent = len(statuses)
     failed = sum(1 for s in statuses if s != 200)
@@ -160,6 +181,8 @@ def judge(
         round(percentile(client_ms, 99) - provider_latency_s * 1000, 3)
         if client_ms
         else float("inf"),
+        round(percentile(fsync_ms, 50), 3) if fsync_ms else float("nan"),
+        round(percentile(fsync_ms, 99), 3) if fsync_ms else float("nan"),
         provider_latency_s,
         peak_in_flight,
         objective_ms,
@@ -278,6 +301,7 @@ def run(
     # (ADR 0020, item 7).
     os.sync()
     work = Path(tempfile.mkdtemp(prefix="loadtest-"))
+    fsync_ms = fsync_latencies(work)
     script = work / "provider.yaml"
     provider_script(script, ROOT / "examples/local/catalog.yaml", provider_latency_s)
     env = {
@@ -316,7 +340,7 @@ def run(
 
         print("statuses", Counter(statuses), "work", work, file=sys.stderr)
     return judge(rate, elapsed, statuses, client_ms, added, objective_ms, provider_latency_s, peak,
-                 arrivals)  # fmt: skip
+                 arrivals, fsync_ms)  # fmt: skip
 
 
 def main(argv: list[str] | None = None) -> int:

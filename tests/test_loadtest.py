@@ -51,6 +51,20 @@ def test_the_schedule_is_open_loop_at_the_target_rate():
 
 
 @pytest.mark.requirement("SLO-ADDED-LATENCY")
+def test_the_poisson_schedule_is_random_and_repeatable_at_the_target_rate():
+    """Bursty arrivals (ADR 0020, review finding 2): evenly spaced requests hide the
+    queueing that real bursts cause."""
+    offsets = lt.schedule(200, 30, "poisson")
+    assert offsets == lt.schedule(200, 30, "poisson")  # seeded
+    assert len(offsets) == 6000
+    assert 28 < offsets[-1] < 32  # mean rate 200 per second
+    gaps = [b - a for a, b in zip(offsets, offsets[1:], strict=False)]
+    assert min(gaps) < 0.0005 and max(gaps) > 0.02  # bursts and lulls, not a metronome
+    with pytest.raises(ValueError):
+        lt.schedule(200, 30, "bursty")
+
+
+@pytest.mark.requirement("SLO-ADDED-LATENCY")
 def test_the_harness_reads_the_routers_own_measurement_for_the_measured_requests(tmp_path):
     rig, got = collecting_rig()
     for _ in range(3):

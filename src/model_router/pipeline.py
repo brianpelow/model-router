@@ -656,7 +656,12 @@ class Router:
         if p.reservation_id and recorded:
             # If the expired-hold reconciler settled this hold while the call ran, settle
             # charges only the difference and this outcome is the true-up (ADR 0013).
-            self.store.settle(p.reservation_id, actual)
+            try:
+                self.store.settle(p.reservation_id, actual)
+            except KeyError:
+                # The hold was settled and then forgotten, so this request ran far past
+                # its deadline. The outcome is recorded; the spend needs reconciling.
+                self.alarm(Alarm("late_settle_unmatched", p.reservation_id))
         elif p.reservation_id:
             # The outcome could not be recorded, for example because this task lost its
             # buffer lease mid-call. The hold stays, so the reconciler on whichever task
@@ -856,6 +861,7 @@ def reconcile_expired(store: InMemoryStateStore, log: EvidenceLog, now: datetime
     outcome record with an unknown outcome, trued up later by provider reconciliation.
     """
     written = []
+    store.prune_settled(now)
     for hold in store.expired(now):
         store.settle(hold.reservation_id, hold.amount)
         record = outcome_record(

@@ -118,32 +118,65 @@ class EvidenceLog:
     def _result(entry: _Pending) -> dict:
         if entry.error is not None:
             raise entry.error
+        if entry.sealed is None:  # never returns success without a durable record (P5)
+            raise SinkError("record was not committed")
         return entry.sealed
 
     def _commit(self, batch: list[_Pending]) -> None:
-        if not _batches(self.sink):
-            for entry in batch:
-                self._commit_one(entry)
-            return
         saved = (self.writer.chain_epoch, self.writer.sequence, self.writer.head)
-        sealed = []
+        try:
+            if _batches(self.sink):
+                self._commit_many(batch, saved)
+            else:
+                for entry in batch:
+                    self._commit_one(entry)
+        except BaseException as exc:
+            # Something outside the sink call failed, for example the committing thread
+            # was interrupted. Every record not yet settled fails, and if the batch path
+            # was mid-way the head goes back to where it was, so no later record is
+            # sealed against a record that was never written.
+            undone = [e for e in batch if not e.done]
+            if undone and _batches(self.sink) and not any(e.sealed for e in batch):
+                self.writer.chain_epoch, self.writer.sequence, self.writer.head = saved
+            error = SinkError(f"commit failed: {type(exc).__name__}")
+            for entry in undone:
+                entry.error, entry.done = error, True
+            raise
+
+    def _commit_many(self, batch: list[_Pending], saved: tuple) -> None:
+        sealed, members = [], []
         for entry in batch:
-            record = self.writer.seal(entry.record)
+            try:
+                record = self.writer.seal(entry.record)
+            except Exception as exc:
+                # A record that cannot be sealed fails for its own writer only. The rest
+                # are sealed against the head as it stands, so the chain has no gap.
+                entry.error = exc
+                entry.done = True
+                continue
             self.writer.advance(record)  # provisional until the append succeeds
             sealed.append(record)
+            members.append(entry)
+        if not sealed:
+            return
         try:
             self.sink.append_many(sealed)
         except Exception as exc:  # any sink failure means no record in the batch is durable
             self.writer.chain_epoch, self.writer.sequence, self.writer.head = saved
             error = exc if isinstance(exc, SinkError) else SinkError(str(exc))
-            for entry in batch:
+            for entry in members:
                 entry.error, entry.done = error, True
             return
-        for entry, record in zip(batch, sealed, strict=True):
+        for entry, record in zip(members, sealed, strict=True):
             entry.sealed, entry.done = record, True
 
     def _commit_one(self, entry: _Pending) -> None:
-        record = self.writer.seal(entry.record)
+        try:
+            record = self.writer.seal(entry.record)
+        except Exception as exc:  # fails for its own writer, as a single write always did
+            entry.error = exc
+            entry.done = True
+            return
         try:
             self.sink.append(record)
         except Exception as exc:  # any sink failure means the record is not durable

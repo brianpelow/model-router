@@ -95,7 +95,7 @@ def test_f1_requests_never_queue_for_the_frameworks_default_threads():
     assert server.DEFAULT_MAX_CONCURRENCY >= 1000
     rig = Rig(script={"m-large": [Step(delay_s=0.0)]})
     create_app(rig.router, KeyStore(), lambda: CLOCK, max_concurrency=300)
-    assert rig.router.executor._max_workers == 300
+    assert rig.router.executor.size == 300
 
 
 @pytest.mark.requirement("SLO-ADDED-LATENCY")

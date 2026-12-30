@@ -15,6 +15,7 @@ alarms:
   - {name: control_plane_refresh_failed, source: code, section: "6.3", wired: batch 5, runbook: control-plane-unreachable.md}
   - {name: unknown_provider_model, source: code, section: "6.3", wired: local, runbook: unknown-provider-model.md}
   - {name: reconciler_failed, source: code, section: "4.2", wired: local, runbook: crash-after-dispatch.md}
+  - {name: late_settle_unmatched, source: code, section: "4.2", wired: local, runbook: crash-after-dispatch.md}
   - {name: evidence_tail_repaired, source: code, section: "3.4", wired: local, runbook: evidence-buffer-unavailable.md}
   - {name: telemetry_lost, source: code, section: "6.5", wired: local, runbook: telemetry-lost.md}
   - {name: burn_rate, source: required, section: "6.2", wired: batch 5, runbook: slo-burn.md}

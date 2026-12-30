@@ -2,7 +2,7 @@
 
 ## Signal
 
-Alarms: reconciler_failed. See [alarms.yaml](alarms.yaml) for where each one fires today.
+Alarms: reconciler_failed, late_settle_unmatched. See [alarms.yaml](alarms.yaml) for where each one fires today.
 
 ## What the router is already doing
 
@@ -12,6 +12,7 @@ The request's hold expires after its total deadline plus a margin. The reconcile
 
 1. `router verify` lists decisions without an outcome. After the hold expires each should gain a synthesized one.
 2. If `reconciler_failed` fired, read its detail. The reconciler runs on a timer in every task. A persistent failure leaves holds unsettled and budgets overstated.
+3. If `late_settle_unmatched` fired, a request reported back more than 15 minutes after its hold expired, long past its deadline, and the router had already forgotten the settled hold. Its outcome is recorded, but the reconciler's full-hold charge stands. The detail is the reservation id; correct the charge in the daily reconciliation, and look for the adapter or provider call that overran its timeout.
 
 ## Mitigate
 

@@ -71,6 +71,11 @@ jobs:
         run: |
           nproc
           grep -m1 "model name" /proc/cpuinfo
+      - name: Flush the setup's disk writes before measuring
+        run: |
+          grep -E "Dirty|Writeback:" /proc/meminfo
+          time sync
+          grep -E "Dirty|Writeback:" /proc/meminfo
       - name: diag run 1
         continue-on-error: true
         env: {PYTHONPATH: .github/diag, LOADTEST_DEBUG: "1"}

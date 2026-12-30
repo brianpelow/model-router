@@ -1,17 +1,17 @@
 name: Walkthrough volunteer
-description: Try authoring a policy against the schemas before the engine exists (batch 1).
+description: Report your walkthrough of writing a routing policy from the docs alone (the R1 gate).
 title: "[walkthrough] "
 labels: ["walkthrough"]
 body:
   - type: markdown
     attributes:
       value: |
-        The batch 1 walkthrough tests whether someone outside the project can write a policy for their own case from the docs alone. What you find decides whether batch 2 starts. No real organization names or data, please.
+        Thank you. Follow [docs/walkthrough.md](https://github.com/brianpelow/model-router/blob/main/docs/walkthrough.md) first, then report here. Where you got stuck matters more than whether you finished. No real organization names, contracts, negotiated prices or data, please.
   - type: textarea
     id: case
     attributes:
       label: Your case, in generic terms
-      description: The kinds of models, data classes and tasks you'd want to route.
+      description: Three to five sentences. The teams or applications, the kinds of data, the tasks and the models you chose between.
     validations:
       required: true
   - type: dropdown
@@ -25,3 +25,83 @@ body:
         - Other
     validations:
       required: true
+  - type: input
+    id: time-to-lint-clean
+    attributes:
+      label: Working time until lint first reported 0 errors
+      description: Hours and minutes, breaks excluded. Write "not reached" if you stopped first.
+      placeholder: "2h 40m"
+    validations:
+      required: true
+  - type: input
+    id: total-time
+    attributes:
+      label: Total working time
+      placeholder: "3h 30m"
+    validations:
+      required: true
+  - type: checkboxes
+    id: steps
+    attributes:
+      label: Steps you completed
+      options:
+        - label: "1. Described the case"
+        - label: "2. Wrote the catalog"
+        - label: "3. Wrote the policy"
+        - label: "4. Reached 0 lint errors"
+        - label: "5. Checked five requests with explain"
+        - label: "6. Ran my expectations with test"
+        - label: "7. Classified a change with diff"
+  - type: dropdown
+    id: help
+    attributes:
+      label: Did you use anything outside the listed sources?
+      description: Help from a person, an AI assistant, or reading src/ or tests/. Any answer is fine; we need to know.
+      options:
+        - "No"
+        - "Yes, described below"
+    validations:
+      required: true
+  - type: textarea
+    id: stuck
+    attributes:
+      label: Where you got stuck
+      description: For each point, the document and section you were reading, what you were trying to do, and what would have unblocked you. Start with the first one.
+    validations:
+      required: true
+  - type: textarea
+    id: lint
+    attributes:
+      label: Lint errors that did not tell you how to fix them
+      description: Paste the message and say what you had to work out.
+  - type: textarea
+    id: explain
+    attributes:
+      label: Routing results that differed from what you expected
+      description: The request, what you expected, what explain returned, and whether the output made the reason clear.
+  - type: dropdown
+    id: approve
+    attributes:
+      label: Would you approve this policy if a colleague sent it to you for review?
+      options:
+        - "Yes"
+        - "Yes, with changes"
+        - "No"
+    validations:
+      required: true
+  - type: textarea
+    id: approve-why
+    attributes:
+      label: What you would need to see before approving it
+  - type: textarea
+    id: files
+    attributes:
+      label: Your catalog, policy and expectations
+      description: Paste all three. They should contain only invented names and public or made-up prices.
+      render: yaml
+    validations:
+      required: true
+  - type: textarea
+    id: other
+    attributes:
+      label: Anything else

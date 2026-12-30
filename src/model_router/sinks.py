@@ -47,13 +47,17 @@ class FileSink:
         self.poisoned = False
 
     def append(self, record: dict) -> None:
+        self.append_many([record])
+
+    def append_many(self, records: list[dict]) -> None:
+        """Append records with one write and one fsync. All are committed, or none are."""
         if self.poisoned:
             raise SinkError("evidence file holds an uncommitted record; writer must roll epoch")
         try:
             with self.path.open("ab") as fh:
                 start = fh.tell()
                 try:
-                    fh.write(canonical(record) + b"\n")
+                    fh.write(b"".join(canonical(r) + b"\n" for r in records))
                     fh.flush()
                     os.fsync(fh.fileno())
                 except OSError:
@@ -67,22 +71,94 @@ class FileSink:
             raise SinkError(str(exc)) from exc
 
 
+class _Pending:
+    __slots__ = ("record", "sealed", "error", "done")
+
+    def __init__(self, record: dict):
+        self.record, self.sealed, self.error, self.done = record, None, None, False
+
+
 class EvidenceLog:
-    """Seals records into the chain and commits them. The head moves only on success."""
+    """Seals records into the chain and commits them. The head moves only on success.
+
+    Commits are grouped (ADR 0020). A record that arrives while a commit is in progress
+    waits, and the next commit takes every waiting record: it seals them in arrival order
+    and writes them with one synced append. Each `write` still returns only after its own
+    record is durable, so P5 holds, and the chain order is the order records arrived. A
+    failed commit fails every record in it and leaves the head where it was. A sink that
+    has only `append` is committed one record at a time, as before.
+    """
 
     def __init__(self, writer: ChainWriter, sink):
         self.writer = writer
         self.sink = sink
-        self._lock = threading.Lock()
+        self._cond = threading.Condition()
+        self._queue: list[_Pending] = []
+        self._committing = False
 
     def write(self, record: dict) -> dict:
-        with self._lock:
-            sealed = self.writer.seal(record)
-            try:
-                self.sink.append(sealed)
-            except SinkError:
-                raise
-            except Exception as exc:  # any sink failure means the record is not durable
-                raise SinkError(str(exc)) from exc
-            self.writer.advance(sealed)
-            return sealed
+        entry = _Pending(record)
+        with self._cond:
+            self._queue.append(entry)
+            while not entry.done and self._committing:
+                self._cond.wait()
+            if entry.done:
+                return self._result(entry)
+            self._committing = True
+            batch, self._queue = self._queue, []
+        try:
+            self._commit(batch)
+        finally:
+            with self._cond:
+                self._committing = False
+                self._cond.notify_all()
+        return self._result(entry)
+
+    @staticmethod
+    def _result(entry: _Pending) -> dict:
+        if entry.error is not None:
+            raise entry.error
+        return entry.sealed
+
+    def _commit(self, batch: list[_Pending]) -> None:
+        if not _batches(self.sink):
+            for entry in batch:
+                self._commit_one(entry)
+            return
+        saved = (self.writer.chain_epoch, self.writer.sequence, self.writer.head)
+        sealed = []
+        for entry in batch:
+            record = self.writer.seal(entry.record)
+            self.writer.advance(record)  # provisional until the append succeeds
+            sealed.append(record)
+        try:
+            self.sink.append_many(sealed)
+        except Exception as exc:  # any sink failure means no record in the batch is durable
+            self.writer.chain_epoch, self.writer.sequence, self.writer.head = saved
+            error = exc if isinstance(exc, SinkError) else SinkError(str(exc))
+            for entry in batch:
+                entry.error, entry.done = error, True
+            return
+        for entry, record in zip(batch, sealed, strict=True):
+            entry.sealed, entry.done = record, True
+
+    def _commit_one(self, entry: _Pending) -> None:
+        record = self.writer.seal(entry.record)
+        try:
+            self.sink.append(record)
+        except Exception as exc:  # any sink failure means the record is not durable
+            entry.error = exc if isinstance(exc, SinkError) else SinkError(str(exc))
+        else:
+            self.writer.advance(record)
+            entry.sealed = record
+        entry.done = True
+
+
+def _batches(sink) -> bool:
+    """Does this sink commit a batch with `append_many`? Only if no subclass overrides
+    `append` below the class that defines `append_many`, so a sink that customizes
+    single appends is never bypassed."""
+    mro = type(sink).__mro__
+    many = next((i for i, c in enumerate(mro) if "append_many" in c.__dict__), None)
+    one = next((i for i, c in enumerate(mro) if "append" in c.__dict__), None)
+    return many is not None and (one is None or many <= one)

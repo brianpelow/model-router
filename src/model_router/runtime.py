@@ -26,6 +26,7 @@ MIN_RETRIES_PER_WINDOW = 10
 @dataclass
 class _Breaker:
     events: deque = field(default_factory=deque)  # (time, failed)
+    failures: int = 0  # failed events in `events`, kept as they come and go (ADR 0020)
     opened_at: float | None = None
     probe_out: bool = False
 
@@ -47,7 +48,8 @@ class Breakers:
 
     def _trim(self, b: _Breaker, now: float) -> None:
         while b.events and b.events[0][0] <= now - self.settings.window_seconds:
-            b.events.popleft()
+            if b.events.popleft()[1]:
+                b.failures -= 1
 
     def _half_open(self, b: _Breaker, now: float) -> bool:
         return b.opened_at is not None and now - b.opened_at >= self.settings.window_seconds
@@ -64,9 +66,10 @@ class Breakers:
                     self._state[model] = _Breaker()
                 return
             b.events.append((now, failed))
+            b.failures += failed
             self._trim(b, now)
             total = len(b.events)
-            failures = sum(1 for _, f in b.events if f)
+            failures = b.failures
             if (
                 total >= self.settings.min_requests
                 and failures / total >= self.settings.error_rate_threshold

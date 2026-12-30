@@ -22,6 +22,7 @@ class StateUnavailable(RuntimeError):
 
 
 RATE_WINDOW = timedelta(seconds=60)
+SETTLED_RETENTION = timedelta(hours=1)
 
 
 def period_key(period: str, now: datetime) -> str:
@@ -59,8 +60,13 @@ class InMemoryStateStore:
         self._overage_spent: dict[tuple[str, int, str], float] = {}
         self._holds: dict[str, Hold] = {}
         self._settled: dict[str, tuple[Hold, float]] = {}
+        self._settled_order: deque = deque()  # (hold expiry, reservation id)
         self._pins: dict[tuple[str, str], SessionPin] = {}
         self._rate: dict[str, deque] = {}  # tenant -> (time, tokens)
+        # Running totals, so no request rescans a window or every hold (ADR 0020).
+        self._rate_tokens: dict[str, int] = {}
+        self._held_totals: dict[tuple[str, int, str], list[float]] = {}  # [normal, overage]
+        self._open_holds: dict[str, int] = {}
         self.breakers_open: set[str] = set()
         self.blocked_models: set[str] = set()
         self.disabled_tenants: set[str] = set()
@@ -74,15 +80,26 @@ class InMemoryStateStore:
 
     def _held(self, tenant: str, budget: tuple[int, str]) -> tuple[float, float]:
         """(held against the budget, held against its overage)."""
-        normal = over = 0.0
-        for h in self._holds.values():
-            if h.tenant != tenant or budget not in h.periods:
-                continue
-            if h.overage_budget == budget:
-                over += h.amount
-            else:
-                normal += h.amount
-        return normal, over
+        normal, over = self._held_totals.get((tenant, *budget), (0.0, 0.0))
+        return max(normal, 0.0), max(over, 0.0)
+
+    def _index(self, hold: Hold, sign: int) -> None:
+        """Add a hold to the running totals (sign 1) or take it out (sign -1)."""
+        for key in hold.periods:
+            totals = self._held_totals.setdefault((hold.tenant, *key), [0.0, 0.0])
+            totals[1 if key == hold.overage_budget else 0] += sign * hold.amount
+            if not self._holds_for(hold.tenant):
+                totals[0] = totals[1] = 0.0  # no float residue once nothing is held
+
+    def _holds_for(self, tenant: str) -> bool:
+        return self._open_holds.get(tenant, 0) > 0
+
+    def _take(self, reservation_id: str) -> Hold | None:
+        hold = self._holds.pop(reservation_id, None)
+        if hold is not None:
+            self._open_holds[hold.tenant] -= 1
+            self._index(hold, -1)
+        return hold
 
     def _budget_state(self, tenant: Tenant, now: datetime):
         """Per budget: (key, remaining, overage remaining or None, downgrade rule)."""
@@ -151,7 +168,7 @@ class InMemoryStateStore:
             if amount > limit:
                 return False
             periods = tuple((i, period_key(b.period, now)) for i, b in enumerate(tenant.budgets))
-            self._holds[reservation_id] = Hold(
+            hold = Hold(
                 reservation_id,
                 tenant_id,
                 amount,
@@ -163,7 +180,14 @@ class InMemoryStateStore:
                 overage_key if overage else None,
                 currency,
             )
+            self._place(hold)
             return True
+
+    def _place(self, hold: Hold) -> None:
+        """Record a hold and add it to the running totals. Call with the lock held."""
+        self._holds[hold.reservation_id] = hold
+        self._open_holds[hold.tenant] = self._open_holds.get(hold.tenant, 0) + 1
+        self._index(hold, 1)
 
     def _charge(self, hold: Hold, amount: float) -> None:
         for key in hold.periods:
@@ -178,7 +202,7 @@ class InMemoryStateStore:
         None. That is the true-up for a request that outlived its hold (ADR 0013, item 2).
         """
         with self._lock:
-            hold = self._holds.pop(reservation_id, None)
+            hold = self._take(reservation_id)
             if hold is None:
                 if reservation_id not in self._settled:
                     raise KeyError(reservation_id)
@@ -188,11 +212,25 @@ class InMemoryStateStore:
                 return None
             self._charge(hold, actual)
             self._settled[reservation_id] = (hold, actual)
+            self._settled_order.append((hold.expires_at, reservation_id))
+            self._prune_settled(hold.expires_at)
             return max(hold.amount - actual, 0.0)
+
+    def _prune_settled(self, newest: datetime) -> None:
+        """Forget settled holds once no late settle can reach them.
+
+        A late settle comes from the request that held the hold, and that request ends
+        by its deadline, well before its hold expires plus SETTLED_RETENTION. Without
+        this the store grew by one entry per request for the life of the process
+        (ADR 0020). Holds are settled in roughly expiry order, so the oldest are first.
+        """
+        while self._settled_order and self._settled_order[0][0] < newest - SETTLED_RETENTION:
+            _, rid = self._settled_order.popleft()
+            self._settled.pop(rid, None)
 
     def release(self, reservation_id: str) -> None:
         with self._lock:
-            self._holds.pop(reservation_id, None)
+            self._take(reservation_id)
 
     def expired(self, now: datetime) -> list[Hold]:
         with self._lock:
@@ -237,15 +275,18 @@ class InMemoryStateStore:
             if rpm is None and tpm is None:
                 return None
             q = self._rate.setdefault(tenant_id, deque())
+            used = self._rate_tokens.get(tenant_id, 0)
             while q and q[0][0] <= now - RATE_WINDOW:
-                q.popleft()
+                used -= q.popleft()[1]
+            self._rate_tokens[tenant_id] = used
             over_requests = rpm is not None and len(q) + 1 > rpm
-            over_tokens = tpm is not None and sum(t for _, t in q) + tokens > tpm
+            over_tokens = tpm is not None and used + tokens > tpm
             if over_requests or over_tokens:
                 if not q:
                     return RATE_WINDOW.total_seconds()  # a single request over the token cap
                 return max((q[0][0] + RATE_WINDOW - now).total_seconds(), 1.0)
             q.append((now, tokens))
+            self._rate_tokens[tenant_id] = used + tokens
             return None
 
     # ------------------------------------------------------------ pins

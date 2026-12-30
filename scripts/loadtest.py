@@ -272,6 +272,11 @@ def run(
     provider_latency_s: float = DEFAULT_PROVIDER_LATENCY_S,
     arrivals: str = "even",
 ) -> Verdict:
+    # Flush pending disk writes first. Installing dependencies just before this leaves
+    # hundreds of megabytes waiting to be written, and while the disk drains them each
+    # evidence fsync can take 20 to 250 ms. That measures the setup, not the router
+    # (ADR 0020, item 7).
+    os.sync()
     work = Path(tempfile.mkdtemp(prefix="loadtest-"))
     script = work / "provider.yaml"
     provider_script(script, ROOT / "examples/local/catalog.yaml", provider_latency_s)

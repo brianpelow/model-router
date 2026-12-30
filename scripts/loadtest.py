@@ -38,6 +38,7 @@ DECISION = "model_router.decision_id"
 OBJECTIVE_MS = 25.0
 DEFAULT_RATE = 200.0
 DEFAULT_PROVIDER_LATENCY_S = 1.0
+CLIENTS = 8
 
 
 def percentile(values: list[float], q: float) -> float:
@@ -162,11 +163,20 @@ async def _drive(url: str, key: str, rate: float, offsets: list[float]):
     errors: list[str] = []
     in_flight = [0, 0]  # current, peak
     # Idle connections expire on the client before the server closes them (5 s), so a
-    # reused connection never races a server-side close.
-    limits = httpx.Limits(max_connections=1000, max_keepalive_connections=200, keepalive_expiry=2.0)
-    async with httpx.AsyncClient(base_url=url, limits=limits, timeout=30) as client:
+    # reused connection never races a server-side close. The requests are spread over
+    # several clients because a connection pool checks every open connection on each
+    # request: one pool holding hundreds of connections makes the load generator the
+    # bottleneck, and it then sends in bursts the router has to absorb (ADR 0020). Each
+    # pool keeps enough idle connections for its share of the requests in flight, so
+    # connections are reused rather than reopened.
+    limits = httpx.Limits(max_connections=256, max_keepalive_connections=256, keepalive_expiry=2.0)
+    clients = [httpx.AsyncClient(base_url=url, limits=limits, timeout=30) for _ in range(CLIENTS)]
+    sent = [0]
+    try:
 
         async def one() -> None:
+            client = clients[sent[0] % CLIENTS]
+            sent[0] += 1
             in_flight[0] += 1
             in_flight[1] = max(in_flight[1], in_flight[0])
             t0 = time.perf_counter()
@@ -191,6 +201,9 @@ async def _drive(url: str, key: str, rate: float, offsets: list[float]):
         # The send window: the last request left one interval before this point.
         elapsed = time.perf_counter() - start + 1 / rate
         await asyncio.gather(*tasks)
+    finally:
+        for client in clients:
+            await client.aclose()
     if errors and os.environ.get("LOADTEST_DEBUG"):
         print("client errors", sorted(set(errors)), file=sys.stderr)
     return statuses, client_ms, decisions, elapsed, in_flight[1]

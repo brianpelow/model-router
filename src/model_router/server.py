@@ -9,16 +9,18 @@ thread pool and never blocks the event loop. Batch 6 adds a runnable deployment.
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import json
+import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 
-import anyio
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -38,7 +40,10 @@ CONTRACT_VERSION = "1"
 # call, and a provider attempt runs on a second thread under its timeout, so both pools
 # are sized to this. It must exceed the request rate times the slowest expected provider
 # latency, or requests queue for a thread and that wait is router-added latency (ADR 0019).
-DEFAULT_MAX_CONCURRENCY = 1024
+DEFAULT_MAX_CONCURRENCY = 1024  # the running gateway, MR_MAX_CONCURRENCY
+# An app built directly with create_app, as tests and embedders do. Every pool thread is
+# started up front (ADR 0020), so the default stays small; pass the real figure.
+EMBEDDED_CONCURRENCY = 32
 GC_THRESHOLDS = (50_000, 50, 1_000)
 ATTESTER_HEADER = "x-attester-key"
 ERROR_TYPES = {
@@ -187,24 +192,48 @@ def _stream_body(
             close()
 
 
+def started_pool(size: int, name: str) -> ThreadPoolExecutor:
+    """A thread pool with all `size` threads already running and idle.
+
+    A pool that starts threads on demand starts them from whoever submits the work. For
+    the request pool that is the event loop, and `Thread.start` waits until the new
+    thread runs. With hundreds of requests in flight, a new thread can wait seconds for
+    the interpreter lock, and every connection waits with it. Under load that stall feeds
+    itself: queued requests need more threads, which take longer to start (ADR 0020).
+    """
+    pool = ThreadPoolExecutor(max_workers=size, thread_name_prefix=name)
+    gate, ready = threading.Event(), threading.Semaphore(0)
+
+    def hold() -> None:
+        ready.release()
+        gate.wait()
+
+    for _ in range(size):
+        pool.submit(hold)  # every thread is busy, so each submit starts a new one
+    for _ in range(size):
+        ready.acquire()
+    gate.set()
+    return pool
+
+
 def create_app(
     router: Router,
     keys: KeyStore,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     on_shutdown: Callable[[], None] | None = None,
-    max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+    max_concurrency: int = EMBEDDED_CONCURRENCY,
 ) -> FastAPI:
     if router.executor is None:
         # Provider calls get a real-time limit at the attempt timeout, whatever the
         # adapter's own transport does (ADR 0015, item 12).
-        router.executor = ThreadPoolExecutor(
-            max_workers=max_concurrency, thread_name_prefix="dispatch"
-        )
-    # The router's own worker pool, instead of the framework default of 40 threads.
-    limiter = anyio.CapacityLimiter(max_concurrency)
+        router.executor = started_pool(max_concurrency, "dispatch")
+    # The router's own worker pool, instead of the framework default of 40 threads. Every
+    # thread is started here, before the first request, so the event loop never starts a
+    # thread while serving (ADR 0020).
+    workers = started_pool(max_concurrency, "request")
 
     async def in_worker(fn, *args):
-        return await anyio.to_thread.run_sync(fn, *args, limiter=limiter)
+        return await asyncio.get_running_loop().run_in_executor(workers, partial(fn, *args))
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -215,6 +244,7 @@ def create_app(
             # once shutdown completes, so atexit handlers cannot be relied on.
             if on_shutdown is not None:
                 await run_in_threadpool(on_shutdown)
+            workers.shutdown(wait=False)
 
     app = FastAPI(title="model-router", docs_url=None, redoc_url=None, lifespan=lifespan)
 

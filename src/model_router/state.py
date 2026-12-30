@@ -7,6 +7,7 @@ conditional writes where this one uses a lock.
 
 from __future__ import annotations
 
+import heapq
 import math
 import threading
 from collections import deque
@@ -22,7 +23,7 @@ class StateUnavailable(RuntimeError):
 
 
 RATE_WINDOW = timedelta(seconds=60)
-SETTLED_RETENTION = timedelta(hours=1)
+SETTLED_RETENTION = timedelta(minutes=15)
 
 
 def period_key(period: str, now: datetime) -> str:
@@ -60,7 +61,7 @@ class InMemoryStateStore:
         self._overage_spent: dict[tuple[str, int, str], float] = {}
         self._holds: dict[str, Hold] = {}
         self._settled: dict[str, tuple[Hold, float]] = {}
-        self._settled_order: deque = deque()  # (hold expiry, reservation id)
+        self._settled_expiry: list = []  # heap of (hold expiry, reservation id)
         self._pins: dict[tuple[str, str], SessionPin] = {}
         self._rate: dict[str, deque] = {}  # tenant -> (time, tokens)
         # Running totals, so no request rescans a window or every hold (ADR 0020).
@@ -212,21 +213,27 @@ class InMemoryStateStore:
                 return None
             self._charge(hold, actual)
             self._settled[reservation_id] = (hold, actual)
-            self._settled_order.append((hold.expires_at, reservation_id))
-            self._prune_settled(hold.expires_at)
+            heapq.heappush(self._settled_expiry, (hold.expires_at, reservation_id))
             return max(hold.amount - actual, 0.0)
 
-    def _prune_settled(self, newest: datetime) -> None:
-        """Forget settled holds once no late settle can reach them.
+    def prune_settled(self, now: datetime) -> int:
+        """Forget settled holds once no late settle can reach them. Returns how many.
 
-        A late settle comes from the request that held the hold, and that request ends
-        by its deadline, well before its hold expires plus SETTLED_RETENTION. Without
-        this the store grew by one entry per request for the life of the process
-        (ADR 0020). Holds are settled in roughly expiry order, so the oldest are first.
+        A hold expires a full deadline plus a margin after its request started, and the
+        reconciler settles it only then, so any request still running at that point is
+        already past its deadline. SETTLED_RETENTION after expiry covers that overrun.
+        Without this the store grew by one entry per request for the life of the
+        process (ADR 0020). The heap is ordered by expiry, not by settle time, so a hold
+        with a long deadline never keeps short ones alive or lets them go early.
         """
-        while self._settled_order and self._settled_order[0][0] < newest - SETTLED_RETENTION:
-            _, rid = self._settled_order.popleft()
-            self._settled.pop(rid, None)
+        cutoff = now - SETTLED_RETENTION
+        dropped = 0
+        with self._lock:
+            while self._settled_expiry and self._settled_expiry[0][0] < cutoff:
+                _, rid = heapq.heappop(self._settled_expiry)
+                self._settled.pop(rid, None)
+                dropped += 1
+        return dropped
 
     def release(self, reservation_id: str) -> None:
         with self._lock:

@@ -216,6 +216,36 @@ def started_pool(size: int, name: str) -> ThreadPoolExecutor:
     return pool
 
 
+class _Pool:
+    """A `started_pool` that is built on first use and can be shut down.
+
+    The app starts it in lifespan startup, so a served app never starts a thread while
+    serving. An app used without lifespan, as some tests and embedders do, starts it on
+    first use instead. Lifespan shutdown stops it (ADR 0020).
+    """
+
+    def __init__(self, size: int, name: str):
+        self.size, self.name = size, name
+        self._pool: ThreadPoolExecutor | None = None
+        self._lock = threading.Lock()
+
+    def start(self) -> ThreadPoolExecutor:
+        with self._lock:
+            if self._pool is None:
+                self._pool = started_pool(self.size, self.name)
+            return self._pool
+
+    def submit(self, fn, /, *args, **kwargs):
+        pool = self._pool or self.start()
+        return pool.submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait: bool = False) -> None:
+        with self._lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=wait)
+
+
 def create_app(
     router: Router,
     keys: KeyStore,
@@ -223,20 +253,25 @@ def create_app(
     on_shutdown: Callable[[], None] | None = None,
     max_concurrency: int = EMBEDDED_CONCURRENCY,
 ) -> FastAPI:
+    dispatch = None
     if router.executor is None:
         # Provider calls get a real-time limit at the attempt timeout, whatever the
         # adapter's own transport does (ADR 0015, item 12).
-        router.executor = started_pool(max_concurrency, "dispatch")
+        router.executor = dispatch = _Pool(max_concurrency, "dispatch")
     # The router's own worker pool, instead of the framework default of 40 threads. Every
-    # thread is started here, before the first request, so the event loop never starts a
-    # thread while serving (ADR 0020).
-    workers = started_pool(max_concurrency, "request")
+    # thread is started at app startup, before the first request, so the event loop never
+    # starts a thread while serving (ADR 0020).
+    workers = _Pool(max_concurrency, "request")
 
     async def in_worker(fn, *args):
-        return await asyncio.get_running_loop().run_in_executor(workers, partial(fn, *args))
+        pool = workers._pool or workers.start()
+        return await asyncio.get_running_loop().run_in_executor(pool, partial(fn, *args))
 
     @asynccontextmanager
     async def lifespan(_app):
+        workers.start()
+        if dispatch is not None:
+            dispatch.start()
         try:
             yield
         finally:
@@ -245,11 +280,13 @@ def create_app(
             if on_shutdown is not None:
                 await run_in_threadpool(on_shutdown)
             workers.shutdown(wait=False)
+            if dispatch is not None:
+                dispatch.shutdown(wait=False)
 
     app = FastAPI(title="model-router", docs_url=None, redoc_url=None, lifespan=lifespan)
 
     @app.get("/healthz")
-    def healthz():
+    async def healthz():  # async, so no probe ever runs on the framework's thread pool
         return {"status": "ok"}
 
     @app.post("/v1/chat/completions")

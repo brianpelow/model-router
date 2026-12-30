@@ -2,7 +2,8 @@
 
 The 200 requests per second gate failed on main with no code change: p99 router-added
 latency of 1.4 to 3 s against a 25 ms objective. Three causes were found, and each test
-here holds one fix in place:
+here holds one fix in place, and the later tests hold the fixes from the independent
+review of this change:
 
 - per-request work that grew with traffic (the rate limiter, the breaker and the hold
   total rescanned their whole windows), so total work grew with the square of the rate;
@@ -208,15 +209,195 @@ def test_a_sink_that_customizes_single_appends_is_never_batched_around(tmp_path)
     assert len(memory.sink.records) == 1
 
 
-def test_settled_holds_are_forgotten_once_no_late_settle_can_reach_them():
+def hold(store, rid, at, ttl):
+    store.reserve("t-app", 0.10, rid, at, at + ttl, overage=False,
+                  first_model="m", decision_id=rid, currency="USD")  # fmt: skip
+
+
+def test_a_long_deadline_never_evicts_a_short_hold_that_still_needs_its_true_up():
+    """Review finding 4: pruning went by the newest settled hold, so one long-deadline
+    hold evicted every short one at once and the late settle raised KeyError."""
     store = InMemoryStateStore(policy_with())
+    hold(store, "short", T0, timedelta(seconds=120))
+    hold(store, "long", T0, timedelta(hours=2))
+    expired_at = T0 + timedelta(seconds=121)
+    assert [h.reservation_id for h in store.expired(expired_at)] == ["short"]
+    store.settle("short", 0.10)  # the reconciler charges the full hold
+    store.settle("long", 0.02)  # a long-deadline request finishes early
+    store.prune_settled(expired_at)
+    assert store.settle("short", 0.03) is None  # the late true-up still lands
+    assert abs(store.spent("t-app", "month", expired_at) - 0.05) < 1e-9
+
+
+def test_settled_holds_are_forgotten_by_clock_time_and_expiry_order():
+    store = InMemoryStateStore(policy_with())
+    hold(store, "keeper", T0, timedelta(hours=4))  # one long hold settled first
+    store.settle("keeper", 0.01)
     for i in range(500):
         at = T0 + timedelta(seconds=30 * i)  # 500 requests over about four hours
-        rid = f"r{i}"
-        store.reserve("t-app", 0.01, rid, at, at + timedelta(minutes=3), overage=False,
-                      first_model="m", decision_id=rid, currency="USD")  # fmt: skip
-        store.settle(rid, 0.005)
-    assert len(store._settled) <= 125  # about an hour's worth, not all 500
-    # A late settle for a recent request still gets its true-up.
-    store.settle("r499", 0.008)
-    assert "r0" not in store._settled
+        hold(store, f"r{i}", at, timedelta(minutes=3))
+        store.settle(f"r{i}", 0.005)
+    end = T0 + timedelta(seconds=30 * 500)
+    store.prune_settled(end)
+    # Only holds that expired within the last SETTLED_RETENTION are kept, whatever
+    # order they were settled in: the long hold settled first does not pin the rest.
+    assert "r0" not in store._settled and "r499" in store._settled
+    assert len(store._settled) <= 40
+    assert "keeper" in store._settled  # it expires at T0 + 4 h, inside the window
+
+
+def test_the_pipeline_alarms_instead_of_failing_when_a_late_settle_has_no_hold():
+    from test_runtime import Rig
+
+    rig = Rig()
+    alarms = []
+    rig.router.alarm = alarms.append
+    rig.router.store.settle = lambda rid, actual: (_ for _ in ()).throw(KeyError(rid))
+    result = rig.send()
+    assert result.status == 200
+    assert [a.name for a in alarms] == ["late_settle_unmatched"]
+
+
+# ------------------------------------------------------------------ group failures
+
+
+class Gate(FileSink):
+    """A file sink whose first group commit waits until released, so the test can line
+    up a known group of writers behind it."""
+
+    def __init__(self, path, fail_second=False):
+        super().__init__(path)
+        self.entered, self.release = threading.Event(), threading.Event()
+        self.calls, self.fail_second = 0, fail_second
+
+    def append_many(self, records):
+        self.calls += 1
+        if self.calls == 1:
+            self.entered.set()
+            self.release.wait(5)
+        elif self.calls == 2 and self.fail_second:
+            raise OSError(5, "EIO")
+        super().append_many(records)
+
+
+def line_up(log, sink, records):
+    """Commit one record, hold its commit open, queue `records` behind it, then release.
+    Returns each queued writer's result or exception, in order."""
+    first = threading.Thread(
+        target=log.write, args=({"record_type": "decision", "decision_id": "first"},)
+    )
+    first.start()
+    assert sink.entered.wait(5)
+    out = [None] * len(records)
+
+    def run(i, record):
+        try:
+            out[i] = log.write(record)
+        except BaseException as exc:
+            out[i] = exc
+
+    threads = [threading.Thread(target=run, args=(i, r)) for i, r in enumerate(records)]
+    for t in threads:
+        t.start()
+    deadline = time.monotonic() + 5
+    while len(log._queue) < len(records) and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert len(log._queue) == len(records)
+    sink.release.set()
+    for t in [first, *threads]:
+        t.join(5)
+    return out
+
+
+def test_a_failed_group_of_writers_fails_every_writer_and_writes_nothing(tmp_path):
+    """Review finding 3: the old test never formed a group."""
+    import json
+
+    path = tmp_path / "e.jsonl"
+    sink = Gate(path, fail_second=True)
+    writer = ChainWriter("w")
+    log = EvidenceLog(writer, sink)
+    out = line_up(log, sink, [{"record_type": "decision", "decision_id": str(i)} for i in range(4)])
+    assert all(isinstance(r, SinkError) for r in out), out
+    assert [json.loads(x)["decision_id"] for x in path.read_text().splitlines()] == ["first"]
+    assert writer.sequence == 1  # the head still points at the one durable record
+    after = log.write({"record_type": "decision", "decision_id": "next"})
+    assert after["sequence"] == 1
+    assert verify_chain([json.loads(x) for x in path.read_text().splitlines()]) == []
+
+
+def test_a_record_that_cannot_be_sealed_fails_alone_and_the_rest_commit(tmp_path):
+    """Review finding 1 (critical): a seal error used to make the other writers in its
+    group return None, which the pipeline took as a durable record."""
+    import json
+
+    path = tmp_path / "e.jsonl"
+    sink = Gate(path)
+    log = EvidenceLog(ChainWriter("w"), sink)
+    records = [
+        {"record_type": "decision", "decision_id": "a"},
+        {"record_type": "decision", "decision_id": "bad", "x": {1, 2}},  # not serializable
+        {"record_type": "decision", "decision_id": "c"},
+    ]
+    out = line_up(log, sink, records)
+    assert isinstance(out[1], TypeError)
+    assert isinstance(out[0], dict) and isinstance(out[2], dict)
+    on_disk = [json.loads(x) for x in path.read_text().splitlines()]
+    assert [r["decision_id"] for r in on_disk] == ["first", "a", "c"]
+    assert verify_chain(on_disk) == []
+    assert [out[0]["record_sha256"], out[2]["record_sha256"]] == [
+        r["record_sha256"] for r in on_disk[1:]
+    ]
+
+
+def test_a_write_never_returns_without_a_durable_record():
+    from model_router.sinks import _Pending
+
+    entry = _Pending({})
+    entry.done = True  # done, but neither sealed nor failed
+    try:
+        EvidenceLog._result(entry)
+    except SinkError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("an unsealed entry must not read as success")
+
+
+# ------------------------------------------------------------------ pools and probes
+
+
+def test_both_pools_start_with_the_app_and_stop_with_it():
+    """Review finding 5: the dispatch pool outlived the app."""
+    from fastapi.testclient import TestClient
+    from test_runtime import Rig
+
+    from model_router.keys import KeyStore
+    from model_router.server import create_app
+
+    rig = Rig()
+    before = {t.ident for t in threading.enumerate()}
+    app = create_app(rig.router, KeyStore(), max_concurrency=8)
+    assert not [t for t in threading.enumerate() if t.ident not in before]  # nothing yet
+    with TestClient(app) as client:
+        started = [t.name for t in threading.enumerate() if t.ident not in before]
+        assert sum(n.startswith("dispatch") for n in started) == 8
+        assert sum(n.startswith("request") for n in started) == 8
+        assert client.get("/healthz").status_code == 200
+    time.sleep(0.2)
+    left = [t.name for t in threading.enumerate() if t.ident not in before and t.is_alive()]
+    assert not [n for n in left if n.startswith(("dispatch", "request"))], left
+
+
+def test_the_health_probe_never_uses_the_framework_thread_pool():
+    """Review finding 6: a sync /healthz ran on anyio's pool, which retires idle threads
+    and starts new ones from the event loop."""
+    import inspect
+
+    from test_runtime import Rig
+
+    from model_router.keys import KeyStore
+    from model_router.server import create_app
+
+    app = create_app(Rig().router, KeyStore(), max_concurrency=2)
+    route = next(r for r in app.routes if getattr(r, "path", "") == "/healthz")
+    assert inspect.iscoroutinefunction(route.endpoint)

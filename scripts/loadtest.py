@@ -10,6 +10,9 @@ no request fails, and the achieved rate is within 5 percent of the target.
 
 Open loop means each request is sent at its scheduled time whether or not earlier ones
 have answered, so a slow router cannot hide its slowness by slowing the client down.
+The gate sends one request every 1/rate seconds. `--arrivals poisson` sends them at
+random (seeded) with the same mean rate. Real traffic comes in bursts, and bursts show
+queueing that even spacing hides, so CI reports that run too (ADR 0020).
 
 The fake provider takes `--provider-latency` seconds per call (1.0 by default), so as
 many requests are in flight as a real deployment would see: rate times provider latency.
@@ -39,6 +42,8 @@ OBJECTIVE_MS = 25.0
 DEFAULT_RATE = 200.0
 DEFAULT_PROVIDER_LATENCY_S = 1.0
 CLIENTS = 8
+ARRIVALS = ("even", "poisson")
+SEED = 7
 
 
 def percentile(values: list[float], q: float) -> float:
@@ -50,12 +55,28 @@ def percentile(values: list[float], q: float) -> float:
     return ordered[min(rank, len(ordered)) - 1]
 
 
-def schedule(rate: float, duration_s: float) -> list[float]:
-    """Send offsets for an open-loop run: one request every 1/rate seconds."""
+def schedule(
+    rate: float, duration_s: float, arrivals: str = "even", seed: int = SEED
+) -> list[float]:
+    """Send offsets for an open-loop run of rate * duration requests.
+
+    Poisson arrivals space requests by exponential gaps with mean 1/rate, seeded so a
+    run is repeatable. Even arrivals send one request every 1/rate seconds.
+    """
+    import random
+
     if rate <= 0 or duration_s <= 0:
         raise ValueError("rate and duration must be positive")
+    if arrivals not in ARRIVALS:
+        raise ValueError(f"arrivals must be one of {ARRIVALS}")
     count = int(rate * duration_s)
-    return [i / rate for i in range(count)]
+    if arrivals == "even":
+        return [i / rate for i in range(count)]
+    rng, t, out = random.Random(seed), 0.0, []
+    for _ in range(count):
+        out.append(t)
+        t += rng.expovariate(rate)
+    return out
 
 
 def added_latencies(traces_file: Path, decisions: set[str] | None = None) -> list[float]:
@@ -90,9 +111,11 @@ class Verdict:
     added_p99_ms: float
     added_max_ms: float
     client_p99_ms: float
+    client_overhead_p99_ms: float
     provider_latency_s: float
     peak_in_flight: int
     objective_ms: float
+    arrivals: str
     passed: bool
     reasons: list[str]
 
@@ -106,6 +129,7 @@ def judge(
     objective_ms: float = OBJECTIVE_MS,
     provider_latency_s: float = DEFAULT_PROVIDER_LATENCY_S,
     peak_in_flight: int = 0,
+    arrivals: str = "even",
 ) -> Verdict:
     sent = len(statuses)
     failed = sum(1 for s in statuses if s != 200)
@@ -130,9 +154,16 @@ def judge(
         round(p99, 3),
         round(max(added_ms), 3) if added_ms else float("inf"),
         round(percentile(client_ms, 99), 3) if client_ms else float("inf"),
+        # What the client saw beyond the provider's own time: router-added latency plus
+        # what the gate cannot see, such as time before the handler starts. Reported,
+        # not gated, so a gap between the two is visible.
+        round(percentile(client_ms, 99) - provider_latency_s * 1000, 3)
+        if client_ms
+        else float("inf"),
         provider_latency_s,
         peak_in_flight,
         objective_ms,
+        arrivals,
         not reasons,
         reasons,
     )
@@ -239,6 +270,7 @@ def run(
     warmup: int,
     objective_ms: float,
     provider_latency_s: float = DEFAULT_PROVIDER_LATENCY_S,
+    arrivals: str = "even",
 ) -> Verdict:
     work = Path(tempfile.mkdtemp(prefix="loadtest-"))
     script = work / "provider.yaml"
@@ -265,9 +297,9 @@ def run(
         _wait_healthy(url)
         # Warm-up requests are sent first and left out of the measurement.
         if warmup:
-            asyncio.run(_drive(url, key, rate, schedule(rate, warmup / rate)))
+            asyncio.run(_drive(url, key, rate, schedule(rate, warmup / rate, arrivals, SEED + 1)))
         statuses, client_ms, decisions, elapsed, peak = asyncio.run(
-            _drive(url, key, rate, schedule(rate, duration_s))
+            _drive(url, key, rate, schedule(rate, duration_s, arrivals))
         )
     finally:
         # A graceful stop flushes the telemetry queue.
@@ -278,7 +310,8 @@ def run(
         from collections import Counter
 
         print("statuses", Counter(statuses), "work", work, file=sys.stderr)
-    return judge(rate, elapsed, statuses, client_ms, added, objective_ms, provider_latency_s, peak)
+    return judge(rate, elapsed, statuses, client_ms, added, objective_ms, provider_latency_s, peak,
+                 arrivals)  # fmt: skip
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -293,9 +326,12 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_PROVIDER_LATENCY_S,
         help="seconds the fake provider takes per call",
     )
+    p.add_argument("--arrivals", choices=ARRIVALS, default="even",
+                   help="random (Poisson) or evenly spaced arrivals")  # fmt: skip
     p.add_argument("--out", help="write the verdict as JSON")
     args = p.parse_args(argv)
-    verdict = run(args.rate, args.duration, args.warmup, args.objective_ms, args.provider_latency)
+    verdict = run(args.rate, args.duration, args.warmup, args.objective_ms, args.provider_latency,
+                  args.arrivals)  # fmt: skip
     text = json.dumps(asdict(verdict), indent=2)
     print(text)
     if args.out:
@@ -304,7 +340,8 @@ def main(argv: list[str] | None = None) -> int:
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write(
-                f"Load test: {verdict.sent} requests at {verdict.achieved_rate} rps, "
+                f"Load test: {verdict.sent} requests at {verdict.achieved_rate} rps "
+                f"({verdict.arrivals} arrivals), "
                 f"router-added p50 {verdict.added_p50_ms} ms, p99 {verdict.added_p99_ms} ms "
                 f"(objective under {verdict.objective_ms} ms), with a "
                 f"{verdict.provider_latency_s} s provider and {verdict.peak_in_flight} in flight, "

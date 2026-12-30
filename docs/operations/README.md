@@ -31,6 +31,7 @@ The router's first move in every failure is already decided by the framework: re
 | `control_plane_refresh_failed` | code | 6.3 | batch 5 | [Control-plane table unreachable](control-plane-unreachable.md) |
 | `unknown_provider_model` | code | 6.3 | local | [Provider reports a model outside the catalog](unknown-provider-model.md) |
 | `reconciler_failed` | code | 4.2 | local | [Task crashes after dispatch](crash-after-dispatch.md) |
+| `late_settle_unmatched` | code | 4.2 | local | [Task crashes after dispatch](crash-after-dispatch.md) |
 | `evidence_tail_repaired` | code | 3.4 | local | [EFS unavailable](evidence-buffer-unavailable.md) |
 | `telemetry_lost` | code | 6.5 | local | [Telemetry lost](telemetry-lost.md) |
 | `burn_rate` | required | 6.2 | batch 5 | [Router availability error budget burning](slo-burn.md) |

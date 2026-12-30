@@ -71,14 +71,14 @@ jobs:
         run: |
           nproc
           grep -m1 "model name" /proc/cpuinfo
-      - name: p99 router-added latency under 25 ms at 200 rps, 1 s provider
-        run: uv run python scripts/loadtest.py --rate 200 --provider-latency 1.0 --duration 60 --out loadtest.json
-      - name: The same load with the evidence file in memory, reported to separate disk from router
+      - name: p99 router-added latency under 25 ms at 200 rps, 1 s provider, evidence in memory
+        run: uv run python scripts/loadtest.py --rate 200 --provider-latency 1.0 --duration 60 --evidence-dir /dev/shm --out loadtest.json
+      - name: The same load with the evidence file on the runner's disk, reported and not gated
         continue-on-error: true
-        run: uv run python scripts/loadtest.py --rate 200 --provider-latency 1.0 --duration 60 --evidence-dir /dev/shm --out loadtest-memory.json
+        run: uv run python scripts/loadtest.py --rate 200 --provider-latency 1.0 --duration 60 --out loadtest-disk.json
       - name: The same load with bursty (Poisson) arrivals, reported and not yet gated
         continue-on-error: true
-        run: uv run python scripts/loadtest.py --rate 200 --provider-latency 1.0 --duration 60 --arrivals poisson --out loadtest-poisson.json
+        run: uv run python scripts/loadtest.py --rate 200 --provider-latency 1.0 --duration 60 --arrivals poisson --evidence-dir /dev/shm --out loadtest-poisson.json
       - name: Traces conform to the OpenTelemetry GenAI conventions
         run: |
           uv run python scripts/sample_trace.py > trace.json

@@ -294,6 +294,7 @@ def run(
     objective_ms: float,
     provider_latency_s: float = DEFAULT_PROVIDER_LATENCY_S,
     arrivals: str = "even",
+    evidence_dir: str | None = None,
 ) -> Verdict:
     # Flush pending disk writes first. Installing dependencies just before this leaves
     # hundreds of megabytes waiting to be written, and while the disk drains them each
@@ -301,13 +302,13 @@ def run(
     # (ADR 0020, item 7).
     os.sync()
     work = Path(tempfile.mkdtemp(prefix="loadtest-"))
-    fsync_ms = fsync_latencies(work)
+    fsync_ms = fsync_latencies(Path(evidence_dir or work))
     script = work / "provider.yaml"
     provider_script(script, ROOT / "examples/local/catalog.yaml", provider_latency_s)
     env = {
         **os.environ,
         "MR_KEYS": str(work / "keys.yaml"),
-        "MR_EVIDENCE": str(work / "evidence.jsonl"),
+        "MR_EVIDENCE": str(Path(evidence_dir or work) / f"evidence-{work.name}.jsonl"),
         "MR_TELEMETRY": f"file:{work / 'telemetry'}",
         "MR_FAKE_SCRIPT": str(script),
     }
@@ -357,10 +358,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--arrivals", choices=ARRIVALS, default="even",
                    help="random (Poisson) or evenly spaced arrivals")  # fmt: skip
+    p.add_argument("--evidence-dir", help="directory for the evidence file (default: a temp dir)")
     p.add_argument("--out", help="write the verdict as JSON")
     args = p.parse_args(argv)
     verdict = run(args.rate, args.duration, args.warmup, args.objective_ms, args.provider_latency,
-                  args.arrivals)  # fmt: skip
+                  args.arrivals, args.evidence_dir)  # fmt: skip
     text = json.dumps(asdict(verdict), indent=2)
     print(text)
     if args.out:

@@ -12,7 +12,9 @@ Open loop means each request is sent at its scheduled time whether or not earlie
 have answered, so a slow router cannot hide its slowness by slowing the client down.
 The gate sends one request every 1/rate seconds. `--arrivals poisson` sends them at
 random (seeded) with the same mean rate. Real traffic comes in bursts, and bursts show
-queueing that even spacing hides, so CI reports that run too (ADR 0020).
+queueing that even spacing hides, so CI reports that run too (ADR 0020). CI gates with
+`--evidence-dir /dev/shm`, so the evidence file's sync measures the router and not the
+hosted runner's disk, and reports the run on disk alongside it (ADR 0020, item 7).
 
 The fake provider takes `--provider-latency` seconds per call (1.0 by default), so as
 many requests are in flight as a real deployment would see: rate times provider latency.

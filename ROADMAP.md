@@ -1,6 +1,6 @@
 # Roadmap
 
-**Now (December 13, 2026): batches 2 and 3 are done, so the R1 library and CLI are built. R1 is released when outside practitioners pass the walkthrough gate. Batches 4 and 6 are done, so the R2 local gateway is built: it runs with Docker Compose, CI times a fresh clone to its first routed request, and it holds p99 router-added latency under 25 ms at 200 requests per second. R2 is released when its gate reads. Batch 5 waits for the R1 gate. Nothing has been released.**
+**Now (December 13, 2026): batches 2 and 3 are done, so the R1 library and CLI are built. R1 is released when outside practitioners pass the walkthrough gate. Batches 4 and 6 are done, so the R2 local gateway is built: it runs with Docker Compose, CI times a fresh clone to its first routed request, and it holds p99 router-added latency under 25 ms at 200 requests per second. R2 is released when its gate reads, and once it is decided whether the load gate uses bursty arrivals ([ADR 0020](docs/adr/0020-the-load-gate-under-sustained-traffic.md)). Batch 5 waits for the R1 gate. Nothing has been released.**
 
 Releases are gated, not dated. Each gate is recorded here with the date it passed or failed. The working target is batches 1 to 4 and 6 within eight weeks of the framework's acceptance, by February 7, 2027. Batch 5 waits for the R1 gate.
 

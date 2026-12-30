@@ -133,9 +133,9 @@ class CheckFreeStore(SnapshotBarrierStore):
         with self._lock:
             tenant = self._policy.tenants[tenant_id]
             periods = tuple((i, period_key(b.period, now)) for i, b in enumerate(tenant.budgets))
-            self._holds[reservation_id] = Hold(reservation_id, tenant_id, amount, periods,
+            self._place(Hold(reservation_id, tenant_id, amount, periods,
                                                overage, expires_at, first_model, decision_id,
-                                               None, currency)  # fmt: skip
+                                               None, currency))  # fmt: skip
             return True
 
 

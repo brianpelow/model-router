@@ -10,7 +10,7 @@ The build follows the [framework](docs/framework.md), section 13. Each batch end
 
 | Release | Who it serves | Contents | Gate to proceed | Status |
 |---|---|---|---|---|
-| R1 | Policy authors and reviewers | Policy library and CLI: `lint`, `test`, `explain`, `replay`, `simulate` | Outside practitioners author a policy from the docs alone, and a lint-clean policy over an outside catalog takes under a day | Built, gate pending |
+| R1 | Policy authors and reviewers | Policy library and CLI: `lint`, `test`, `explain`, `replay`, `simulate` | At least two outside practitioners each author a policy over their own catalog from the docs alone and reach 0 lint errors within one working day, following [the walkthrough](docs/walkthrough.md) | Built, gate pending |
 | R2 | Application engineers | Local gateway with Docker Compose, Chat Completions ingress, Bedrock and OpenAI-compatible adapters | First routed request within 15 minutes of cloning, and the supplied-versus-defaulted header rate read from observe-mode records | Built, gate pending |
 | R3 | Platform teams | AWS reference deployment in Terraform | At least three issues or pull requests from people other than the maintainer within 90 days of R1 | Not started |
 
@@ -29,7 +29,7 @@ Numbered as in the framework. The local experience (batch 6) comes before AWS (b
 
 ## Stop and pivot criteria
 
-- If the batch 1 walkthrough shows practitioners can't author a policy from the docs, batch 2 waits until the schema is revised.
+- If the walkthrough shows practitioners can't author a policy from the docs, R1 waits until the docs or the schema are revised, and the walkthrough runs again.
 - If batch 2 can't produce an engine whose decisions replay exactly, the build stops for a redesign before any infrastructure is written. That is the framework's central claim, so it's tested first.
 - If R1 draws no adoption signal within 90 days, scope holds at the library and the local gateway, and batch 5 isn't built.
 

@@ -5,7 +5,7 @@ The project is between design and build. The requirements are fixed in [framewor
 ## The most useful contributions right now
 
 - **Critique the framework.** Open a "Framework critique" issue for anything you wouldn't approve, with the section number.
-- **Join the batch 1 walkthrough.** Open a "Walkthrough volunteer" issue to try authoring a policy against the schemas before the engine exists. What you find decides whether batch 2 starts.
+- **Do the R1 walkthrough.** Follow [docs/walkthrough.md](docs/walkthrough.md) to write a routing policy for a case of your own from the docs alone, then report on a "Walkthrough volunteer" issue. What you find decides whether R1 is released.
 
 ## Pull requests
 
